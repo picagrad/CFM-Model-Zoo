@@ -16,41 +16,70 @@ Authors: Alon Harell. Code: <https://github.com/picagrad/CFM-Model-Zoo>.
 
 ## Install
 
-**Before you start (not installed by uv):**
+You can use CFM-Model-Zoo from our container image, or install it yourself.
 
-- an NVIDIA driver and a CUDA toolkit (`nvcc`) whose major version matches the CUDA build of PyTorch you install,
-  to build MMCV's CUDA ops;
-- a C++ compiler, `git` and `curl`;
-- OpenCV's requirements;
-- [uv](https://docs.astral.sh/uv/).
+### The container image
 
-On Ubuntu: `apt install build-essential git curl libgl1 libglib2.0-0`, plus the CUDA toolkit from NVIDIA.
+The quickest way to start is the image `ghcr.io/picagrad/cfm-model-zoo:0.1.1-cu124`. It holds the library and
+everything it needs, at the exact versions we verified (see [Which versions](#which-versions)), so there is nothing
+to build. The repository itself is in the image, at `/opt/CFM-Model-Zoo`, so you can read and edit the code and run
+the examples. Your machine only needs an NVIDIA driver.
 
-**Install.** The following installs the exact versions used in our verification. Other versions are likely to work
-and will be verified in the near future.
+The image does not include model weights. They download the first time you build a model, so mount a cache folder to
+keep them between sessions:
 
-- Python 3.12, PyTorch 2.6.0 (its CUDA 12.4 build), MMCV 2.1.0, MMEngine 0.10.7
-- MMDetection 3.3.0, MMSegmentation 1.2.2, transformers 5.1.0, and the rest of [`constraints.txt`](constraints.txt)
+```bash
+# A Python session, ready for the quickstarts below
+docker run -it --rm --gpus all -v ~/.cache/mim:/root/.cache/mim ghcr.io/picagrad/cfm-model-zoo:0.1.1-cu124
 
-MMCV is built from source with its CUDA ops (about 12 minutes), so it comes before this package:
+# A shell, with your current folder available at /work
+docker run -it --rm --gpus all -v ~/.cache/mim:/root/.cache/mim -v "$PWD":/work ghcr.io/picagrad/cfm-model-zoo:0.1.1-cu124 bash
+
+# On a cluster with Apptainer, a shell in which your home folder (and so the weight cache) is available
+apptainer shell --nv docker://ghcr.io/picagrad/cfm-model-zoo:0.1.1-cu124
+```
+
+The image is built from [`docker/Dockerfile`](docker/Dockerfile). It contains NVIDIA software; see [License](#license).
+
+### Installing it yourself
+
+You will need an NVIDIA driver, and a CUDA toolkit (`nvcc`) whose major version matches the CUDA build of PyTorch you
+install, to build MMCV's CUDA operations. You will also need a C++ compiler, `git`, `curl`, the system libraries
+OpenCV uses, and [uv](https://docs.astral.sh/uv/). On Ubuntu: `apt install build-essential git curl libgl1
+libglib2.0-0`, plus the CUDA toolkit from NVIDIA.
+
+MMCV has to be built from source to get its CUDA operations, which takes about 12 minutes, so it is installed before
+this package:
 
 ```bash
 git clone https://github.com/picagrad/CFM-Model-Zoo.git CFM-Model-Zoo && cd CFM-Model-Zoo
 uv venv --python 3.12 --seed && source .venv/bin/activate
 uv pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
-uv pip install setuptools==69.5.1 wheel    # builds MMCV under Python 3.12 (needs pkg_resources and bdist_wheel)
-CUDA_HOME=/usr/local/cuda bash scripts/build_mm_libs.sh   # MMCV 2.1.0 (CUDA ops), MMDetection 3.3.0, MMSegmentation 1.2.2
-uv pip install --no-build-isolation -e ".[detection,segmentation]" -c constraints.txt
+uv pip install setuptools==69.5.1 wheel    # needed to build MMCV under Python 3.12
+CUDA_HOME=/usr/local/cuda bash scripts/build_mm_libs.sh   # builds MMCV 2.1.0, installs MMDetection 3.3.0 and MMSegmentation 1.2.2
+uv pip install --no-build-isolation -e ".[detection,segmentation]" -c constraints-pinned.txt
 ```
 
-`scripts/build_mm_libs.sh` clones MMCV into `/tmp`, builds it for `TORCH_CUDA_ARCH_LIST="7.5;8.0;8.6;9.0"` (edit it
-for other GPUs), and installs MMDetection and MMSegmentation with `mim`.
+`scripts/build_mm_libs.sh` builds MMCV for the GPU generations Turing to Hopper (`TORCH_CUDA_ARCH_LIST="7.5;8.0;8.6;9.0"`;
+edit it for others). For another CUDA build of PyTorch, change the `--index-url` (PyTorch 2.6.0 also comes for
+`cu118` and `cu126`) and use a matching CUDA toolkit.
 
-For another CUDA build of PyTorch, change the `--index-url` (PyTorch 2.6.0 also ships `cu118` and `cu126`) and use a
-matching toolkit. Leaving out `-c constraints.txt` installs the newest versions the extras allow.
+### Which versions
 
-These install steps, and the quickstart examples below, were tested end to end in a clean Ubuntu 22.04 + CUDA 12.4
-container, on CPU and on an NVIDIA RTX 3080 Ti.
+The last command above decides which versions you get.
+
+- **`-c constraints-pinned.txt`** ([`constraints-pinned.txt`](constraints-pinned.txt)) installs every package at
+  exactly the version we verified the library with. Use it when you want results you can rely on; it is also what the
+  container image holds.
+- **`-c constraints.txt`** ([`constraints.txt`](constraints.txt)) keeps the main packages at the verified versions
+  (PyTorch 2.6.0, MMCV 2.1.0, MMEngine 0.10.7, MMDetection 3.3.0, MMSegmentation 1.2.2 and transformers 5.1.0) and
+  takes the newest release of everything else. It will most likely work, but we have not checked that exact
+  combination. We plan to support wider ranges of versions as we test them.
+
+Leaving out `-c` altogether installs the newest versions the library's requirements allow.
+
+The quickstarts below pass with both sets. The flexible set was also installed from scratch, by these exact steps, in a
+clean Ubuntu 22.04 container with CUDA 12.4, and tested on CPU and on an NVIDIA RTX 3080 Ti.
 
 ## Quickstart
 
@@ -162,7 +191,8 @@ The full list, with the papers to cite for each model, is in
   (`cfm_model_zoo.TORCH_LOAD_SAFE_GLOBALS`) only while it loads a checkpoint itself; afterwards torch is as it was. To
   read such a checkpoint yourself, wrap `torch.load` in
   `torch.serialization.safe_globals(cfm_model_zoo.TORCH_LOAD_SAFE_GLOBALS)`.
-- **A checkpoint that needs anything else** (for example one saved with its training state under NumPy 2) raises
+- **A checkpoint that needs anything else** (for example training state holding NumPy arrays other than float64 and
+  int64, or objects of other classes) raises
   `cfm_model_zoo.directory.CheckpointGlobalsNotAllowed`, naming the file and what it needs. Checkpoints that fail with
   `CheckpointGlobalsNotAllowed` may be loaded with `build_split_model(..., trust_checkpoint=True)` (also on
   `create_from_cfg_and_checkpoint`). However, this allows that checkpoint to run arbitrary code: only use it for
@@ -218,6 +248,11 @@ Swin-Transformer-Object-Detection) and remain under their terms. Third-party com
 texts are in `third_party_licenses/`, and [`NOTICE`](NOTICE) lists what comes from where. Commercial use is excluded
 because `cfm_model_zoo/legacy/` contains code that Swin-Transformer-Object-Detection modified from AdelaiDet and ATSS,
 which are licensed for non-commercial use only.
+
+The container image is built on NVIDIA's CUDA base image and contains NVIDIA software, under the
+[NVIDIA Deep Learning Container License](https://developer.nvidia.com/ngc/nvidia-deep-learning-container-license)
+(its text is in the image at `/NGC-DL-CONTAINER-LICENSE`) and the [CUDA EULA](https://docs.nvidia.com/cuda/eula/index.html).
+This software contains source code provided by NVIDIA Corporation.
 
 ## About this repository
 

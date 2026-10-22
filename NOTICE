@@ -51,3 +51,12 @@ GroundingDINO's language model, bert-base-uncased from the Hugging Face Hub (dow
 transformers on first use).
 
 See cfm_model_zoo/configs/README.md, "Attribution", for the papers to cite.
+
+Container image
+
+The container image built from docker/Dockerfile (ghcr.io/picagrad/cfm-model-zoo) is
+based on NVIDIA's CUDA base image (nvidia/cuda) and contains NVIDIA software, under the
+NVIDIA Deep Learning Container License (in the image at /NGC-DL-CONTAINER-LICENSE;
+https://developer.nvidia.com/ngc/nvidia-deep-learning-container-license) and the CUDA
+EULA (https://docs.nvidia.com/cuda/eula/index.html). This software contains source code
+provided by NVIDIA Corporation.

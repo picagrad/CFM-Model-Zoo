@@ -58,24 +58,38 @@ except ImportError:
 #
 # NumPy: these checkpoints were saved with NumPy 1.x, so their pickles name
 # "numpy.core.multiarray._reconstruct" and "...scalar". In NumPy 2.x those functions live in numpy._core,
-# and the unpickler matches by that string, so they are registered under the old name. Under NumPy 2.x,
-# rebuilding a dtype yields an instance of a numpy.dtypes class, which must be allowed too.
+# and the unpickler matches by that string, so they are registered under the old name. A checkpoint saved
+# again under NumPy 2.x (for example one read and re-saved whole, with its training state) names them
+# "numpy._core.multiarray.*", so they are registered under that name too, under NumPy 1.x as well. Under
+# NumPy 2.x, rebuilding a dtype yields an instance of a numpy.dtypes class, which must be allowed too.
 # =============================================================================
 TORCH_LOAD_SAFE_GLOBALS = ()
 try:
     import numpy as _np
     from mmengine.logging.history_buffer import HistoryBuffer as _HB
-
-    _multiarray = _np._core.multiarray if hasattr(_np, '_core') else _np.core.multiarray
-    TORCH_LOAD_SAFE_GLOBALS = (
-        _HB,
-        _np.ndarray,
-        _np.dtype,
-        getattr,
-        (_multiarray._reconstruct, 'numpy.core.multiarray._reconstruct'),
-        (_multiarray.scalar, 'numpy.core.multiarray.scalar'),
-    ) + tuple(c for c in (getattr(getattr(_np, 'dtypes', None), n, None) for n in ('Float64DType', 'Int64DType'))
-              if c is not None)
-    del _np, _HB, _multiarray
 except ImportError:
-    pass  # mmengine or numpy not installed
+    pass  # mmengine or numpy not installed: nothing to register
+else:
+    try:
+        # NumPy 2.x keeps these functions in numpy._core.multiarray, NumPy 1.x in numpy.core.multiarray. NumPy 1.26
+        # has a partial numpy._core without a multiarray attribute, hence the getattr chain; numpy.core is reached
+        # only on NumPy 1.x, where it is not deprecated.
+        _multiarray = getattr(getattr(_np, '_core', None), 'multiarray', None) or _np.core.multiarray
+        TORCH_LOAD_SAFE_GLOBALS = (
+            _HB,
+            _np.ndarray,
+            _np.dtype,
+            getattr,
+            # checkpoints saved under NumPy 1.x name these functions numpy.core.multiarray.*
+            (_multiarray._reconstruct, 'numpy.core.multiarray._reconstruct'),
+            (_multiarray.scalar, 'numpy.core.multiarray.scalar'),
+            # checkpoints saved under NumPy 2.x name them numpy._core.multiarray.*, whichever NumPy loads them
+            (_multiarray._reconstruct, 'numpy._core.multiarray._reconstruct'),
+            (_multiarray.scalar, 'numpy._core.multiarray.scalar'),
+        ) + tuple(c for c in (getattr(getattr(_np, 'dtypes', None), n, None) for n in ('Float64DType', 'Int64DType'))
+                  if c is not None)
+    except Exception as e:
+        e.add_note(f"cfm_model_zoo: setting up the torch.load safe-globals list failed under NumPy {_np.__version__}. "
+                   "This is a CFM-Model-Zoo bug; please report it with your numpy, torch and mmengine versions.")
+        raise
+    del _np, _HB, _multiarray
