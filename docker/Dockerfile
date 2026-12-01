@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 # CFM-Model-Zoo: a minimal runtime image with PyTorch 2.6.0 (CUDA 12.4), MMCV 2.1.0 with its CUDA ops,
-# MMDetection 3.3.0, MMSegmentation 1.2.2 and this library, at the versions the README verifies.
+# MMDetection 3.3.0, MMSegmentation 1.2.2, MMPretrain 1.2.0, MMPose 1.3.2, MMAction2 1.2.0 (with decord for its
+# video files) and this library, at the versions the README verifies.
 #
 #   docker build -t cfm-model-zoo:<version>-cu124 --build-arg ZOO_REF=<tag or commit> - < docker/Dockerfile
 #
@@ -58,6 +59,23 @@ RUN git clone ${ZOO_REPO} /opt/CFM-Model-Zoo && cd /opt/CFM-Model-Zoo && git che
     uv pip install --no-build-isolation -e ".[detection,segmentation]" -c constraints-pinned.txt && \
     cd /
 
+# MMPretrain (this package's classification extra), MMPose and MMAction2, as the README installs them: MMPose and
+# MMAction2 without their declared dependencies (MMPose's chumpy does not build on Python 3.12; MMAction2 asks for
+# opencv-contrib-python beside MMCV's opencv-python), MMAction2 from its repository (its PyPI release lacks one of its
+# own modules), then the dependencies they need here, decord for MMAction2's video pipelines among them
+ARG MMACTION2_VERSION=1.2.0
+RUN cd /opt/CFM-Model-Zoo && \
+    uv pip install --no-build-isolation -e ".[classification]" -c constraints-pinned.txt && \
+    uv pip install --no-deps mmpose==1.3.2 && \
+    uv pip install json-tricks munkres matplotlib scipy cython -c constraints-pinned.txt && \
+    uv pip install --no-build-isolation xtcocotools -c constraints-pinned.txt && \
+    git clone --depth 1 --branch v${MMACTION2_VERSION} https://github.com/open-mmlab/mmaction2.git /opt/mmaction2 && \
+    rm -rf /opt/mmaction2/.git && \
+    uv pip install --no-deps -e /opt/mmaction2 && \
+    python scripts/link_mmaction2_index.py && \
+    uv pip install einops decord timm -c constraints-pinned.txt && \
+    cd /
+
 # ---- runtime -----------------------------------------------------------------------------------------------
 FROM nvidia/cuda:${CUDA_VERSION}-base-ubuntu22.04
 ARG DEBIAN_FRONTEND=noninteractive
@@ -68,12 +86,13 @@ RUN apt-get update && \
 COPY --from=build /opt/python /opt/python
 COPY --from=build /opt/venv /opt/venv
 COPY --from=build /opt/CFM-Model-Zoo /opt/CFM-Model-Zoo
+COPY --from=build /opt/mmaction2 /opt/mmaction2
 ENV VIRTUAL_ENV=/opt/venv PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1
 
 ARG ZOO_REF=main
-ARG VERSION=0.1.1
+ARG VERSION=1.0.0
 LABEL org.opencontainers.image.title="cfm-model-zoo" \
-      org.opencontainers.image.description="CFM-Model-Zoo: split vision models for compression for machines, on PyTorch 2.6.0 (CUDA 12.4), MMCV 2.1.0, MMDetection 3.3.0 and MMSegmentation 1.2.2" \
+      org.opencontainers.image.description="CFM-Model-Zoo: split vision models for compression for machines, on PyTorch 2.6.0 (CUDA 12.4), MMCV 2.1.0, MMDetection 3.3.0, MMSegmentation 1.2.2, MMPretrain 1.2.0, MMPose 1.3.2 and MMAction2 1.2.0" \
       org.opencontainers.image.source="https://github.com/picagrad/CFM-Model-Zoo" \
       org.opencontainers.image.revision="${ZOO_REF}" \
       org.opencontainers.image.version="${VERSION}" \
@@ -81,7 +100,13 @@ LABEL org.opencontainers.image.title="cfm-model-zoo" \
 # git, so the cloned repo can be updated in place
 RUN apt-get update && apt-get install --no-install-recommends -y git && rm -rf /var/lib/apt/lists/*
 # the shipped image imports everything, with MMCV's compiled ops
-RUN python -c "import mmcv, mmdet, mmseg, cfm_model_zoo; from mmcv.ops import get_compiling_cuda_version as v; \
-print('mmcv', mmcv.__version__, 'cuda', v(), 'mmdet', mmdet.__version__, 'mmseg', mmseg.__version__)"
+RUN python -c "import cfm_model_zoo, mmcv, mmdet, mmseg, mmpretrain, mmpose, mmaction, decord; \
+from mmcv.ops import get_compiling_cuda_version as v; import mmpretrain.models, mmpose.models, mmaction.models; \
+print('mmcv', mmcv.__version__, 'cuda', v(), 'mmdet', mmdet.__version__, 'mmseg', mmseg.__version__, \
+'mmpretrain', mmpretrain.__version__, 'mmpose', mmpose.__version__, 'mmaction', mmaction.__version__, \
+'decord', decord.__version__)"
+# MMAction2's model index is found (scripts/link_mmaction2_index.py), so its models build from their config names
+RUN python -c "from mim import get_model_info; n = 'tsn_imagenet-pretrained-r50_8xb32-1x1x3-100e_kinetics400-rgb'; \
+print('mmaction2 index:', get_model_info('mmaction2', configs=[n], shown_fields=['weight'], to_dict=True)[n]['weight'])"
 WORKDIR /opt/CFM-Model-Zoo
 CMD ["python"]

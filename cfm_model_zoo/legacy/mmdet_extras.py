@@ -17,7 +17,7 @@ from mmdet.models.utils import aligned_bilinear
 from mmdet.structures import DetDataSample
 # from .reppoints import RepPointsV2Head
 from mmengine.structures import InstanceData as Instances
-from ..split_utils import SplitSwinFeatures
+from ..split_utils import SplitBackboneFeatures, SplitSwinFeatures
 
 
 from mmcv.cnn import ConvModule
@@ -326,6 +326,10 @@ class RepPointsV2MaskDetector(SingleStageDetector):
             img = torch.zeros(new_dims).to(gt_bboxes[0].device)
         elif isinstance(img, SplitSwinFeatures):
             new_dims = [3] + [d * scale for d in img.hw_shape]
+            img = torch.zeros(new_dims).to(gt_bboxes[0].device)
+        elif isinstance(img, SplitBackboneFeatures):
+            # the last cut: the backbone's whole output, its last level at stride 32 (Swin's fourth stage)
+            new_dims = [3] + [d * 32 for d in img.outs[-1].shape[-2:]]
             img = torch.zeros(new_dims).to(gt_bboxes[0].device)
 
         masks = []

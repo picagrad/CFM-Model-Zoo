@@ -2,6 +2,8 @@
 
 A backbone is split by re-classing it IN PLACE onto a generated class ``<Pkg>Split<ExactClass>``
 (``MMDetSplitResNet``, ``MMSegSplitSwinTransformer``) whose MRO is ``(<Family>SplitMixin, <ExactClass>)``.
+The families: Swin (``SwinSplitMixin``), and the ConvNets under ``SplitConvNetMixin`` -- ResNet
+(``ResNetSplitMixin``) and the CSP backbones of YOLOX and RTMDet (``CSPLayersSplitMixin``).
 The mixins hold only ``split_forward`` and the ``num_split_stages`` property: no ``__init__`` and no
 attributes, so swapping ``__class__`` on an already-built backbone skips nothing. The class is generated
 from the EXACT backbone class (never a base class, which would drop a subclass's overrides), cached, and
@@ -9,6 +11,8 @@ published as an attribute of this module under its own name so pickling resolves
 regenerates it in a fresh process. The package prefix is needed because mmdet and mmseg both define
 ``SwinTransformer``, ``ResNet``, ``ResNetV1d`` and ``ResNeXt``, and pickle finds a class by ``module.name``.
 The names used before, ``Split<ExactClass>_<pkg>``, still resolve to the same classes (old pickles load).
+A checkpoint loads into the generated class as into the stock one: its ``_load_from_state_dict`` runs the stock
+class's with ``__class__`` set to the stock class while it runs (``_stock_load_from_state_dict``).
 
 ``split_forward`` is OUR re-implementation of a backbone's ``forward()``, cut in two. Only classes it
 has been verified against may be split (VERIFIED_BACKBONES), plus subclasses that inherit a verified
@@ -16,12 +20,13 @@ has been verified against may be split (VERIFIED_BACKBONES), plus subclasses tha
 computing something other than the model's own forward. A subclass of one of the generated Split
 classes must override ``split_forward`` or guarantee it stays correct: that is on the subclasser.
 
-Pickling across processes: ``__getattr__`` regenerates only ``MMDetSplit<Name>`` / ``MMSegSplit<Name>``
-(the class is looked up in that package's MODELS registry). An accepted backbone class from any other
+Pickling across processes: ``__getattr__`` regenerates ``<Pkg>Split<Name>`` for the packages in
+``naming.SPLIT_PACKAGES`` (the class is looked up in that package's MODELS registry). An accepted backbone class from any other
 package (e.g. a library user's own ResNet subclass in ``my_models``, named ``MyModelsSplit<Name>``) is
 split and pickles within the process that generated it, but a fresh process cannot resolve it by name.
 Such classes are not rejected.
 """
+import contextlib
 import importlib
 import re
 import sys
@@ -29,13 +34,15 @@ from typing import List, Optional, Tuple, Union
 
 import torch
 
-from .naming import split_class_name
+from .naming import PACKAGE_PATTERN, PACKAGE_PREFIX, PREFIX_PATTERN, split_class_name
+from .split_families import StageLoopSplitMixin, verified_by_name
 
 try:
-    from mmdet.models.backbones import ResNet as _MMDetResNet, SwinTransformer as _MMDetSwin
+    from mmdet.models.backbones import (CSPDarknet as _MMDetCSPDarknet, CSPNeXt as _MMDetCSPNeXt,
+                                        ResNet as _MMDetResNet, SwinTransformer as _MMDetSwin)
     MMDET_AVAILABLE = True
 except ImportError:
-    _MMDetResNet = _MMDetSwin = None
+    _MMDetResNet = _MMDetSwin = _MMDetCSPDarknet = _MMDetCSPNeXt = None
     MMDET_AVAILABLE = False
 
 try:
@@ -94,7 +101,23 @@ class SwinSplitMixin:
         return outs
 
 
-class ResNetSplitMixin:
+class SplitConvNetMixin:
+    """Parent of every ConvNet family's split mixin; no members. ``split_utils`` dispatches on it, so a new
+    ConvNet family comes in by subclassing it, without touching ``split_utils``. The contract a subclass
+    keeps:
+
+    - ``split_forward(x, outs=[], input_layer=0, output_layer=None)``. The frontend calls it with
+      ``output_layer=cut_point-1`` and gets ``tuple(outs + [x])``: the ``out_indices`` outputs before the
+      cut plus the cut tensor last. The backend calls it with ``x=None, outs=<that list>,
+      input_layer=cut_point``: it takes the cut tensor from ``outs[-1]`` (dropping it from ``outs`` unless
+      the cut stage is itself an ``out_indices`` stage) and runs the rest, returning ``tuple(outs)`` exactly
+      as the class's own ``forward()`` does. Both halves travel in ``SplitResNetFeatures``.
+    - ``num_split_stages``: the number of stages a cut can follow (cut_point 1..num_split_stages).
+    - Stateless: no ``__init__``, no attributes, no ``__slots__`` (it would break the ``__class__`` swap).
+    - Never mutates the caller's ``outs`` (slice, never ``pop``)."""
+
+
+class ResNetSplitMixin(SplitConvNetMixin):
     """``split_forward`` for mmdet's and mmseg's ``ResNet`` and the subclasses that inherit its
     ``forward()`` (V1c, V1d, ResNeXt).
     Stateless by contract. Uses mmdet's non-mutating slice: mmseg's version did ``outs.pop(-1)``,
@@ -142,18 +165,94 @@ class ResNetSplitMixin:
         return tuple(outs)
 
 
-SPLIT_MIXINS = (SwinSplitMixin, ResNetSplitMixin)
+class CSPLayersSplitMixin(SplitConvNetMixin):
+    """``split_forward`` for mmdet's ``CSPDarknet`` (YOLOX) and ``CSPNeXt`` (RTMDet): both run
+    ``self.layers = ['stem', 'stage1', ...]`` in order and collect ``out_indices``, which count the stem as
+    layer 0. So ``cut_point = k`` cuts after ``self.layers[k-1]``: 1 = after the stem (stride 2), 3 = after
+    stage2 (stride 8, YOLOX-l37's tensor), up to ``len(self.layers)``. Ported from the dev repo's
+    ``CSPLayersSplitMixin`` (itself from the earlier SplitYoloBackbone) with ResNetSplitMixin's non-mutating
+    slice."""
+
+    @property
+    def num_split_stages(self) -> int:
+        """The number of stages a cut can follow (cut_point 1..num_split_stages); the stem counts as one."""
+        return len(self.layers)
+
+    def split_forward(self,
+                      x: Optional[torch.Tensor],
+                      outs: List[torch.Tensor] = [],
+                      input_layer: int = 0,
+                      output_layer: Optional[int] = None) -> Tuple[torch.Tensor, ...]:
+        for i, layer_name in enumerate(self.layers):
+            if i < input_layer - 1:
+                continue
+            if i == input_layer - 1 and x is None:
+                x = outs[-1]
+                if i not in self.out_indices:
+                    outs = outs[:-1]
+                continue
+            x = getattr(self, layer_name)(x)
+            if i == output_layer:
+                return tuple(outs + [x])
+            if i in self.out_indices:
+                outs = outs + [x]
+        return tuple(outs)
+
+
+SPLIT_MIXINS = (SwinSplitMixin, SplitConvNetMixin, StageLoopSplitMixin)
+
+
+@contextlib.contextmanager
+def _as_class(module: torch.nn.Module, cls: type):
+    """Run the block with ``module.__class__`` set to ``cls``; the module's own class is restored however the block
+    exits. ``cls`` must share the module's layout (a split class and its stock class do: the mixins add no state)."""
+    own = module.__class__
+    module.__class__ = cls
+    try:
+        yield module
+    finally:
+        module.__class__ = own
+
+
+def _stock_load_from_state_dict(base: type):
+    """The generated split class's ``_load_from_state_dict``: the stock class's own, run with ``__class__`` set to the
+    stock class while it runs. A stock load hook may test ``self.__class__ is <its class>`` before converting an old
+    checkpoint (mmpretrain's SwinTransformer renames ``norm.`` to ``norm3.`` that way), and on the split class that
+    test would fail and the checkpoint's tensors would silently not load. For every other class this runs exactly the
+    method the split class would inherit (no mixin defines one). Only this module's own tensors load in this call;
+    its children load in their own calls, under their own classes."""
+    def _load_from_state_dict(self, *args, **kwargs):
+        with _as_class(self, base):
+            return base._load_from_state_dict(self, *args, **kwargs)
+    return _load_from_state_dict
 
 # Verified backbone classes -> the mixin whose split_forward was verified against them. Verified means:
 # frontend + backend (split_forward up to the cut, then resumed) is bit-identical to the class's OWN
 # forward() at every cut point 0..max and at an odd input size. Add a class only after repeating that
-# comparison for it.
+# comparison for it. The mmdet/mmseg classes of the original families are keyed by class here; every
+# split_families row is keyed by '<defining module>.<class name>' in VERIFIED_BY_NAME (matched when a backbone
+# is split, so importing this module imports no further mm library). verified_backbones() resolves both.
+# Classes from the other libraries whose forward() is the SAME CODE as a class verified below (compared on the
+# normalised AST, 2026-11-26): the existing mixins split them unchanged. Their subclasses that inherit that
+# forward (mmpose ResNetV1d / ResNeXt / ResNeSt / SEResNet / SEResNeXt / SCNet, mmpretrain ResNetV1c / V1d /
+# ResNeXt / ResNeSt / Res2Net / SEResNet / SEResNeXt / SparseResNet) are accepted through their forward owner.
+_SAME_FORWARD_ROWS = [
+    ('mmpose.models.backbones.resnet', 'ResNet', ResNetSplitMixin),
+    ('mmpose.models.backbones.vipnas_resnet', 'ViPNAS_ResNet', ResNetSplitMixin),
+    ('mmpretrain.models.backbones.resnet', 'ResNet', ResNetSplitMixin),
+    ('mmpose.models.backbones.csp_darknet', 'CSPDarknet', CSPLayersSplitMixin),
+    ('mmpose.models.backbones.cspnext', 'CSPNeXt', CSPLayersSplitMixin),
+    ('mmpretrain.models.backbones.mobilenet_v3', 'MobileNetV3', CSPLayersSplitMixin),   # its forward = CSP's loop
+]
+VERIFIED_BY_NAME = {**verified_by_name(), **{f'{m}.{n}': mixin for m, n, mixin in _SAME_FORWARD_ROWS}}
 VERIFIED_BACKBONES = {cls: mixin for cls, mixin in (
     (_MMDetResNet, ResNetSplitMixin),
     (_MMSegResNet, ResNetSplitMixin),
     (_MMSegResNetV1c, ResNetSplitMixin),
     (_MMDetSwin, SwinSplitMixin),
     (_MMSegSwin, SwinSplitMixin),
+    (_MMDetCSPDarknet, CSPLayersSplitMixin),
+    (_MMDetCSPNeXt, CSPLayersSplitMixin),
 ) if cls is not None}
 _SPLIT_BACKBONE_CLASSES = {}   # exact backbone class -> generated split class
 
@@ -165,6 +264,25 @@ def _qualname(cls: type) -> str:
 def _forward_owner(cls: type) -> type:
     """The nearest class in ``cls``'s MRO that defines ``forward``: the forward() ``cls`` actually runs."""
     return next(c for c in cls.__mro__ if 'forward' in vars(c))
+
+
+def _verified_mixin(cls: type):
+    """The mixin verified for exactly ``cls`` (by class, or by its defining module and name), or None."""
+    return VERIFIED_BACKBONES.get(cls) or VERIFIED_BY_NAME.get(_qualname(cls))
+
+
+def verified_backbones() -> dict:
+    """Every verified backbone class of the INSTALLED libraries -> its mixin (imports each row's module; a row
+    whose library is not installed is left out)."""
+    table = dict(VERIFIED_BACKBONES)
+    for key, mixin in VERIFIED_BY_NAME.items():
+        module, _, name = key.rpartition('.')
+        try:
+            cls = getattr(importlib.import_module(module), name)
+        except ImportError:
+            continue
+        table[cls] = mixin
+    return table
 
 
 def split_backbone_class_name(base: type) -> str:
@@ -191,16 +309,18 @@ def get_split_backbone_class(base: type) -> type:
     if base in _SPLIT_BACKBONE_CLASSES:
         return _SPLIT_BACKBONE_CLASSES[base]
     owner = _forward_owner(base)
-    mixin = VERIFIED_BACKBONES.get(base) or VERIFIED_BACKBONES.get(owner)
+    mixin = _verified_mixin(base) or _verified_mixin(owner)
     if mixin is None:
         via = '' if owner is base else f' (it runs the forward() of {_qualname(owner)})'
         raise TypeError(
             f'Backbone {_qualname(base)} cannot be split: split_forward has not been verified against its '
             f'forward(){via}. Verify that the split composition is bit-identical to forward() at every cut '
-            f'point, then add the class to VERIFIED_BACKBONES in cfm_model_zoo/split_backbones.py. '
-            f'Verified: {", ".join(sorted(_qualname(c) for c in VERIFIED_BACKBONES))}.')
+            f'point, then add the class to VERIFIED_BACKBONES in cfm_model_zoo/split_backbones.py (or a ROWS '
+            f'entry in cfm_model_zoo/split_families/). '
+            f'Verified: {", ".join(sorted([_qualname(c) for c in VERIFIED_BACKBONES] + list(VERIFIED_BY_NAME)))}.')
     name = split_backbone_class_name(base)
-    cls = type(name, (mixin, base), {'__module__': __name__, '__qualname__': name})
+    cls = type(name, (mixin, base), {'__module__': __name__, '__qualname__': name,
+                                     '_load_from_state_dict': _stock_load_from_state_dict(base)})
     setattr(sys.modules[__name__], name, cls)
     setattr(sys.modules[__name__], _old_split_backbone_class_name(base), cls)   # the legacy name, same class
     _SPLIT_BACKBONE_CLASSES[base] = cls
@@ -214,21 +334,25 @@ def split_backbone_in_place(backbone: torch.nn.Module) -> int:
     return backbone.num_split_stages
 
 
-_GENERATED_NAME = re.compile(r'^(?P<prefix>MMDet|MMSeg)Split(?P<base>\w+)$')
-_OLD_GENERATED_NAME = re.compile(r'^Split(?P<base>\w+)_(?P<pkg>mmdet|mmseg)$')
-_PREFIX_PACKAGE = {'MMDet': 'mmdet', 'MMSeg': 'mmseg'}
+_GENERATED_NAME = re.compile(rf'^(?P<prefix>{PREFIX_PATTERN})Split(?P<base>\w+)$')
+_OLD_GENERATED_NAME = re.compile(rf'^Split(?P<base>\w+)_(?P<pkg>{PACKAGE_PATTERN})$')
+_PREFIX_PACKAGE = {prefix: package for package, prefix in PACKAGE_PREFIX.items()}
 
 
 def __getattr__(name):
     """Regenerate ``<Pkg>Split<Name>`` (or its legacy name ``Split<Name>_<pkg>``) on first access in a fresh
-    process (unpickling)."""
+    process (unpickling), for every package in ``naming.SPLIT_PACKAGES``."""
     m = _GENERATED_NAME.match(name)
     pkg = _PREFIX_PACKAGE[m['prefix']] if m is not None else None
     if m is None:
         m = _OLD_GENERATED_NAME.match(name)
         pkg = m['pkg'] if m is not None else None
     if m is not None:
-        base = importlib.import_module(f'{pkg}.registry').MODELS.get(m['base'])
+        try:
+            registry = importlib.import_module(f'{pkg}.registry').MODELS
+        except ImportError:     # that library is not installed: no such class, and hasattr() must stay False
+            raise AttributeError(f'module {__name__!r} has no attribute {name!r}') from None
+        base = registry.get(m['base'])
         if isinstance(base, type) and base.__module__.split('.')[0] == pkg:
             try:
                 return get_split_backbone_class(base)

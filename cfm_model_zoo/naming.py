@@ -26,12 +26,20 @@ import re
 import warnings
 from typing import Dict, Optional, Tuple
 
-PACKAGE_PREFIX = {'mmdet': 'MMDet', 'mmseg': 'MMSeg'}
+# The mm libraries whose models and backbones this package splits: import name -> class-name prefix. The ONE
+# list every package-aware part reads (split class names and their regeneration, the MODELS registries searched,
+# the legacy names). mmaction2 imports as 'mmaction'.
+PACKAGE_PREFIX = {'mmdet': 'MMDet', 'mmseg': 'MMSeg', 'mmpretrain': 'MMPretrain', 'mmpose': 'MMPose',
+                  'mmaction': 'MMAction', 'mmdet3d': 'MMDet3D'}
+SPLIT_PACKAGES = tuple(PACKAGE_PREFIX)
+# Regex alternations, longest first so 'MMDet3D' is never read as 'MMDet' + '3D...'.
+PREFIX_PATTERN = '|'.join(sorted(PACKAGE_PREFIX.values(), key=len, reverse=True))
+PACKAGE_PATTERN = '|'.join(sorted(PACKAGE_PREFIX, key=len, reverse=True))
 _GENERIC_CONTAINERS = {'mmseg': ('EncoderDecoder', 'CascadeEncoderDecoder')}
 _SWIN_SIZES = {(96, (2, 2, 6, 2)): 'T', (96, (2, 2, 18, 2)): 'S', (128, (2, 2, 18, 2)): 'B',
                (192, (2, 2, 18, 2)): 'L'}
 _SWIN_DEFAULTS = (96, (2, 2, 6, 2))       # mmdet's and mmseg's SwinTransformer defaults
-_SPLIT_PREFIX = re.compile(r'^(?:MMDet|MMSeg)?Split(?=[A-Z])')   # a rewritten config's Split class
+_SPLIT_PREFIX = re.compile(rf'^(?:{PREFIX_PATTERN})?Split(?=[A-Z])')   # a rewritten config's Split class
 
 
 def package_prefix(package: str) -> str:

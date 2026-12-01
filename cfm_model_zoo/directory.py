@@ -23,19 +23,24 @@ so every one stays importable from this module, which holds the logic and reads 
   build their BERT language model through transformers, which fetches it from the Hugging Face Hub on
   first use under either source.)
 - Any other mmdet/mmseg config name on mim builds too: pass ``package=``.
+- A raw mim config name whose upstream config or weights link is wrong (``UPSTREAM_CORRECTIONS``) is built
+  corrected, with a UserWarning saying what was corrected: a config shipped in this package, and/or the
+  right checkpoint, downloaded from its URL and checked against its size and sha256 like ``shared_checkpoint``.
 '''
 from .split_models import *   # the Split classes, the optional-dependency flags, to_split_config (its __all__)
 from .registry import (   # the registry tables (data only), re-exported: the logic reads them from this module
     detectors, segmentors, DETECTION_MODELS, SEGMENTATION_MODELS, backbone_style, LEGACY_NAMES, REGISTERED_NAMES,
-    _DETECTION_NAMES, _SEGMENTATION_NAMES, _SEG_BACKBONE, _SEG_MIM_NAME, _CONFIG_ROOT, _config_path, _shared,
-    _with_legacy_names)
+    UPSTREAM_CORRECTIONS, _DETECTION_NAMES, _SEGMENTATION_NAMES, _SEG_BACKBONE, _SEG_MIM_NAME, _CONFIG_ROOT,
+    _config_path, _shared, _with_legacy_names)
 from . import TORCH_LOAD_SAFE_GLOBALS
+from .naming import SPLIT_PACKAGES
 from typing import NamedTuple, Optional, Union
 from mim.commands.search import get_model_info
 from mim import download
 from mim.utils import DEFAULT_CACHE_DIR, module_full_name, get_content_from_url
 from mmengine import Config
 from mmengine.hub import get_config
+import copy
 import hashlib
 import importlib
 import inspect
@@ -519,7 +524,7 @@ def _shared_file_problem(path: str, spec: dict) -> Optional[str]:
 
 
 def _resolve_shared(model_type: str, entry: dict, download_path: str, check_certificate: bool,
-                    checkpoint: Optional[str] = None, allow_download: bool = True):
+                    checkpoint: Optional[str] = None, allow_download: bool = True, package: Optional[str] = None):
     '''A shared entry: the packaged config, and the checkpoint from ``checkpoint=``, the cache, or
     (only for source='mim', and only if the entry has a URL) a verified download into the cache.'''
     cfg_path = entry['local_config']
@@ -557,7 +562,32 @@ def _resolve_shared(model_type: str, entry: dict, download_path: str, check_cert
         f'Expected cache path: {cache_path}\n'
         f'To use a file you downloaded yourself, copy it to the expected cache path, or pass it explicitly:\n'
         f"  build_split_model({model_type!r}, cut_point=1, source='local', "
+        + (f'package={package!r}, ' if package else '') +
         f"checkpoint='/path/to/{spec['filename']}')") from cause
+
+
+def _resolve_corrected(package: str, mim_name: str, correction: dict, source: str, download_path: str,
+                       check_certificate: bool, checkpoint: Optional[str] = None) -> 'ModelFiles':
+    '''A raw mim config name listed in UPSTREAM_CORRECTIONS: the shipped config if the entry has one (else mim's
+    own, as for an explicit checkpoint), and the entry's checkpoint unless ``checkpoint=`` is given. Warns when
+    a correction is applied; an explicit checkpoint replaces a checkpoint correction, so that one is not applied.'''
+    applies_config = 'local_config' in correction
+    applies_checkpoint = 'shared_checkpoint' in correction and checkpoint is None
+    cfg_path = (correction['local_config'] if applies_config
+                else _config_for_checkpoint(package, mim_name, download_path))
+    if 'shared_checkpoint' in correction:
+        cfg_path, ckpt = _resolve_shared(mim_name, {**correction, 'local_config': cfg_path}, download_path,
+                                         check_certificate, checkpoint, allow_download=(source == 'mim'),
+                                         package=package)
+    else:
+        ckpt = checkpoint if checkpoint is not None else _resolve_generic(
+            package, mim_name, source, download_path, check_certificate)[1]
+    if applies_config or applies_checkpoint:
+        what = ' and '.join(w for w, on in (('config', applies_config), ('checkpoint', applies_checkpoint)) if on)
+        warnings.warn(f'{mim_name} ({package}): upstream error corrected ({what}): {correction["reason"]}. '
+                      f'Pass upstream_corrections=False to use the upstream files as they are.',
+                      UserWarning, stacklevel=3)
+    return ModelFiles(package, cfg_path, ckpt)
 
 
 class ModelFiles(NamedTuple):
@@ -568,7 +598,7 @@ class ModelFiles(NamedTuple):
 
 def resolve_model_files(model_type: str, *, source: str = 'local', download_path: Optional[str] = None,
                         package: Optional[str] = None, check_certificate: bool = True,
-                        checkpoint: Optional[str] = None) -> ModelFiles:
+                        checkpoint: Optional[str] = None, upstream_corrections: bool = True) -> ModelFiles:
     '''The one resolver: the package, config file and checkpoint file of ``model_type``.
 
     model_type: a registered name (``detectors`` / ``segmentors``; an old short name works too) or any
@@ -576,6 +606,8 @@ def resolve_model_files(model_type: str, *, source: str = 'local', download_path
     source: 'mim' (download into the cache if needed) or 'local' (files already on disk only).
     checkpoint: an explicit checkpoint file, used instead of any download. A model with no packaged
         config gets its config from mim's (local) config dump, so this needs mim's index but no network.
+    upstream_corrections: True (default) builds a raw mim config name listed in UPSTREAM_CORRECTIONS from the
+        corrected files, with a UserWarning; False uses mim's files as they are (e.g. once upstream fixes them).
     '''
     if source not in SOURCES:
         raise ValueError(f'source must be one of {SOURCES}, got {source!r}')
@@ -608,30 +640,47 @@ def resolve_model_files(model_type: str, *, source: str = 'local', download_path
                 cfg_path, ckpt = _resolve_curated(model_type, registered, entry, source, download_path,
                                                   check_certificate, checkpoint)
             return ModelFiles(registered, cfg_path, ckpt)
-    if package not in ('mmdet', 'mmseg'):
+    if package not in SPLIT_PACKAGES:
         by_lower = {n.lower(): n for n in _DETECTION_NAMES + _SEGMENTATION_NAMES}
         close = [by_lower[m] for m in difflib.get_close_matches(model_type.lower(), by_lower, n=3, cutoff=0.5)]
         raise ValueError(f"{model_type} is not a registered name"
                          + (f' (did you mean: {", ".join(close)}?)' if close else '')
-                         + ". For a raw mim config name, pass package='mmdet' or 'mmseg'.")
+                         + ". For a raw mim config name, pass package='mmdet' or 'mmseg' (or "
+                         + ", ".join(repr(p) for p in SPLIT_PACKAGES if p not in ('mmdet', 'mmseg')) + ').')
+    correction = UPSTREAM_CORRECTIONS.get((package, model_type)) if upstream_corrections else None
+    if correction is not None:
+        return _resolve_corrected(package, model_type, correction, source, download_path, check_certificate,
+                                  checkpoint)
     cfg_path, ckpt = _resolve_generic(package, model_type, source, download_path, check_certificate, checkpoint)
     return ModelFiles(package, cfg_path, ckpt)
 
 
 def _build_once(cfg: Config, checkpoint_path: Optional[str], cut_point: int,
                 device: Union[str, 'torch.device'], package: str, download_path: Optional[str] = None, *,
-                trust_checkpoint: bool = False):
+                trust_checkpoint: bool = False, allowlist=None):
     '''Build a split model ONCE from a Config and a checkpoint -- one path for every mm library
     (follows mmengine.hub.get_model). No init_detector / init_model.
 
     checkpoint_path=None leaves the constructor's initialisation (tests only). download_path: the
     cache directory a checkpoint conversion (prepare_checkpoint) writes into, if one is needed.
     trust_checkpoint: read the checkpoint with torch.load(weights_only=False) instead of under
-    TORCH_LOAD_SAFE_GLOBALS (see build_split_model).'''
+    torch's weights_only list (see build_split_model).
+    allowlist: what to allow on top of torch's weights_only list while the checkpoint loads (see
+    build_split_model).'''
+    if trust_checkpoint and allowlist is not None:
+        raise ValueError('pass either trust_checkpoint=True or an allowlist, not both: trust_checkpoint=True '
+                         'already loads with torch.load(weights_only=False), which allows everything')
+    entries = _resolve_allowlist(allowlist)
     if trust_checkpoint and checkpoint_path is None:
         raise ValueError('trust_checkpoint=True needs a checkpoint to trust: pass checkpoint= (or a model whose '
                          'checkpoint resolves)')
-    cfg = to_split_config(cfg, cut_point, package)
+    cfg = to_split_config(cfg, cut_point, package)      # a copy: the caller's cfg is not changed
+    # Most mmpretrain zoo configs keep the data preprocessor (mean, std, to_rgb, num_classes) at the top level of the
+    # config, not under `model`. mmengine's Runner and mmpretrain's get_model merge it in when the model has none
+    # (`setdefault`); without this a split mmpretrain model gets no normalisation and no one-hot labels for
+    # Mixup/CutMix. Configs whose model sets its own preprocessor (every mmdet / mmseg / mmpose / mmaction2 one) keep it.
+    if cfg.get('data_preprocessor') is not None:
+        cfg.model.setdefault('data_preprocessor', copy.deepcopy(cfg.data_preprocessor))
     with DefaultScope.overwrite_default_scope(package):
         importlib.import_module(f'{package}.utils').register_all_modules(init_default_scope=False)
         model = _ROOT_MODELS.build(cfg.model)
@@ -646,7 +695,7 @@ def _build_once(cfg: Config, checkpoint_path: Optional[str], cut_point: int,
                           'This runs any code the file contains; use it only for checkpoints you fully trust.',
                           UserWarning, stacklevel=3)
         # Both read the file (a conversion such as RepPointsV2's loads it), so both are in the scope.
-        with _trusted_torch_load() if trust_checkpoint else _checkpoint_safe_globals():
+        with _trusted_torch_load() if trust_checkpoint else _checkpoint_safe_globals(entries):
             reading = checkpoint_path
             try:
                 path = reading = _prepare_checkpoint(type(model), checkpoint_path, download_path)
@@ -656,20 +705,55 @@ def _build_once(cfg: Config, checkpoint_path: Optional[str], cut_point: int,
                 if trust_checkpoint or 'Weights only load failed' not in str(error):
                     raise
                 # inside the scope, so torch counts the allowlist (and the caller's own entries) as allowed
-                raise _globals_not_allowed(reading, error) from error
+                raise _globals_not_allowed(reading, error, entries) from error
         model._is_init = True      # mmengine's own guard against a later init_weights()
     model.cfg = cfg
     return model.to(device).eval()
 
 
+ALLOWLIST_DEFAULTS = 'defaults'
+
+
+def _resolve_allowlist(allowlist) -> list:
+    '''The safe-globals entries an ``allowlist`` argument stands for: None -> none (torch's own weights_only list
+    only); 'defaults' -> cfm_model_zoo.TORCH_LOAD_SAFE_GLOBALS; a list or tuple -> its entries, each a class or
+    function, or an (object, 'module.name') pair as torch.serialization.add_safe_globals takes them, with the
+    string 'defaults' among them standing for the library's list at that place. Anything else raises.'''
+    if allowlist is None:
+        return []
+    if isinstance(allowlist, str):
+        if allowlist != ALLOWLIST_DEFAULTS:
+            raise ValueError(f"allowlist must be None, {ALLOWLIST_DEFAULTS!r} or a list, got {allowlist!r}")
+        return list(TORCH_LOAD_SAFE_GLOBALS)
+    if not isinstance(allowlist, (list, tuple)):
+        raise TypeError(f"allowlist must be None, {ALLOWLIST_DEFAULTS!r} or a list, got {type(allowlist).__name__}")
+    entries = []
+    for g in allowlist:
+        if isinstance(g, str):
+            if g != ALLOWLIST_DEFAULTS:
+                raise ValueError(f"a string in allowlist can only be {ALLOWLIST_DEFAULTS!r} (the library's list), "
+                                 f"got {g!r}: pass the class or function itself, or an (object, 'module.name') pair")
+            entries.extend(TORCH_LOAD_SAFE_GLOBALS)
+        elif (isinstance(g, tuple) and len(g) == 2 and isinstance(g[1], str)) or callable(g):
+            entries.append(g)
+        else:
+            raise TypeError(f"allowlist entries are classes, functions or (object, 'module.name') pairs, got {g!r}")
+    return entries
+
+
+def _global_name(g) -> str:
+    '''The name torch's unpickler matches an allowlist entry by.'''
+    return g[1] if isinstance(g, tuple) else f'{g.__module__}.{g.__qualname__}'
+
+
 @contextlib.contextmanager
-def _checkpoint_safe_globals():
-    '''Allow TORCH_LOAD_SAFE_GLOBALS (see cfm_model_zoo/__init__.py) in torch.load(weights_only=True) inside
-    the block only. torch keeps one process-wide list, so the entries are visible to every thread while the
-    block runs. Entries the caller had registered already are left out: torch's context manager removes its
-    entries on exit, and must not take back the caller's own.'''
+def _checkpoint_safe_globals(entries=()):
+    '''Allow ``entries`` (see _resolve_allowlist) in torch.load(weights_only=True) inside the block only. torch
+    keeps one process-wide list, so the entries are visible to every thread while the block runs. Entries the
+    caller had registered already are left out: torch's context manager removes its entries on exit, and must
+    not take back the caller's own.'''
     present = set(torch.serialization.get_safe_globals())
-    with torch.serialization.safe_globals([g for g in TORCH_LOAD_SAFE_GLOBALS if g not in present]):
+    with torch.serialization.safe_globals([g for g in entries if g not in present]):
         yield
 
 
@@ -702,10 +786,12 @@ def _trusted_torch_load():
 
 
 class CheckpointGlobalsNotAllowed(pickle.UnpicklingError):
-    '''The checkpoint needs globals that torch.load(weights_only=True) does not allow, even with
-    TORCH_LOAD_SAFE_GLOBALS. ``path``: the file; ``unsafe_globals``: the names torch found in it that are not
-    allowed (sorted), or None when torch cannot list them (a file in torch's legacy format).
-    trust_checkpoint=True loads it with torch.load(weights_only=False).'''
+    '''The checkpoint needs globals that torch.load(weights_only=True) does not allow under the allowlist it was
+    loaded with. ``path``: the file; ``unsafe_globals``: the names it needs that were not allowed (sorted): all of
+    them for a file in torch's zip format (read statically), the first one the unpickler met for a file in its
+    legacy format; None when neither names one. Pass them in build_split_model's ``allowlist`` (or
+    'defaults' when the library's list covers them), or trust_checkpoint=True to load with
+    torch.load(weights_only=False).'''
 
     def __init__(self, message: str, path: Optional[str] = None, unsafe_globals: Optional[list] = None):
         super().__init__(message)
@@ -713,24 +799,61 @@ class CheckpointGlobalsNotAllowed(pickle.UnpicklingError):
         self.unsafe_globals = unsafe_globals
 
 
-def _globals_not_allowed(path: str, error: pickle.UnpicklingError) -> CheckpointGlobalsNotAllowed:
-    try:
-        unsafe = sorted(torch.serialization.get_unsafe_globals_in_checkpoint(path))
-    except Exception as e:     # torch lists them only for its zip format
-        unsafe, why = None, f'torch cannot list them for this file ({e}; it reads only its zip format)'
+_UNSUPPORTED_GLOBAL = re.compile(r'Unsupported global: GLOBAL ([\w.]+)')
+
+
+def _defaults_listed() -> str:
+    '''What 'defaults' allows, spelled out wherever an error suggests it: whoever passes it sees each entry they
+    are allowing (should one turn out unsafe later, the message names it).'''
+    return ("; 'defaults' allows exactly: " + ', '.join(sorted({_global_name(g) for g in TORCH_LOAD_SAFE_GLOBALS}))
+            if TORCH_LOAD_SAFE_GLOBALS else '')
+
+
+def _globals_not_allowed(path: str, error: pickle.UnpicklingError, entries=()) -> CheckpointGlobalsNotAllowed:
+    '''The error for a checkpoint that needs globals ``entries`` (the allowlist it was loaded with) did not allow:
+    names them, and says which allowlist would load it.'''
+    allowed = {_global_name(g) for g in entries}
     reason = next((line.strip() for line in str(error).splitlines()
                    if 'WeightsUnpickler error' in line), '').split(' Please use')[0].rstrip('.')
+    try:
+        unsafe = sorted(n for n in torch.serialization.get_unsafe_globals_in_checkpoint(path) if n not in allowed)
+        complete = True
+    except Exception:     # torch lists them statically only for its zip format; the unpickler names the first
+        found = _UNSUPPORTED_GLOBAL.search(str(error))
+        unsafe, complete = ([found.group(1)] if found else None), False
     if unsafe:
-        needs = 'it needs these globals, which are not on that list: ' + ', '.join(unsafe)
+        needs = ('it needs these globals, which that list does not allow: ' + ', '.join(unsafe) if complete else
+                 f'it needs at least {unsafe[0]}, which that list does not allow, and maybe others: torch names '
+                 'only the first one it meets in a file in its legacy format')
+        defaults = {_global_name(g) for g in TORCH_LOAD_SAFE_GLOBALS}
+        outside = [n for n in unsafe if n not in defaults]
+        if not outside:
+            fix = (f"The library's list for OpenMMLab checkpoints covers {'them' if complete else 'it'}: pass "
+                   f"allowlist='defaults'{_defaults_listed()}.")
+        else:
+            # 'defaults' too: a legacy file names only its first global, and OpenMMLab files need the defaults
+            fix = ("If you trust these objects in this file, pass the library's list plus the objects themselves: "
+                   "allowlist=['defaults', " + ', '.join(outside) + "]"
+                   + ('' if complete else '; if it then names another, add that one too') + _defaults_listed() + '.')
     else:
-        needs = ('it needs a global that is not on that list; '
-                 + (why if unsafe is None else 'torch found none by reading the file statically')
-                 + (f'. torch: {reason}' if reason else ''))
+        needs = ('it needs a global that list does not allow; '
+                 + ('torch found none by reading the file statically' if unsafe is not None else
+                    'torch could not name it') + (f'. torch: {reason}' if reason else ''))
+        fix = f"Try allowlist='defaults' (the library's list for OpenMMLab checkpoints{_defaults_listed()})."
+    current = 'nothing beyond torch\'s own weights_only list' if not entries else \
+        f'torch\'s weights_only list plus {len(entries)} allowlist entries'
     return CheckpointGlobalsNotAllowed(
-        f'cannot load checkpoint {path} under the library\'s allowlist (torch.load(weights_only=True) with '
-        f'cfm_model_zoo.TORCH_LOAD_SAFE_GLOBALS): {needs}. If you trust this file, pass trust_checkpoint=True: '
-        'that loads it with torch.load(weights_only=False), which runs any code the file contains, so use it '
-        'only for a file you trust.', path, unsafe)
+        f'cannot load checkpoint {path} with torch.load(weights_only=True) allowing {current}: {needs}. {fix} '
+        'Or, if you trust the whole file, pass trust_checkpoint=True: that loads it with '
+        'torch.load(weights_only=False), which runs any code the file contains.'
+        + ('' if entries else f' {ALLOWLIST_COMPATIBILITY}'), path, unsafe)
+
+
+# The compatibility statement of the allowlist default, added to the error whenever a load used the default (None).
+ALLOWLIST_COMPATIBILITY = (
+    "Compatibility: since cfm-model-zoo 1.0.0 the default is allowlist=None (nothing beyond torch's own list); "
+    "0.1.x loaded every checkpoint with the library's list, so a checkpoint that loaded under 0.1.x without this "
+    "argument needs allowlist='defaults' now.")
 
 
 def _prepare_checkpoint(model_cls, checkpoint_path: str, cache_dir: Optional[str]) -> str:
@@ -746,7 +869,8 @@ def _prepare_checkpoint(model_cls, checkpoint_path: str, cache_dir: Optional[str
 def build_split_model(model_type: str, cut_point: int = 0, *, use_mim: bool = False, source: Optional[str] = None,
                       download_path: Optional[str] = None, device: str = 'cpu', check_certificate: bool = True,
                       package: Optional[str] = None, checkpoint: Optional[str] = None,
-                      trust_checkpoint: bool = False) -> torch.nn.Module:
+                      trust_checkpoint: bool = False, allowlist=None,
+                      upstream_corrections: bool = True) -> torch.nn.Module:
     '''Build ``model_type`` split at ``cut_point``, in eval mode on ``device``.
 
     cut_point: 0 splits after preprocessing; k > 0 after the k-th backbone stage.
@@ -754,10 +878,19 @@ def build_split_model(model_type: str, cut_point: int = 0, *, use_mim: bool = Fa
         Default 'local'.
     checkpoint: an explicit checkpoint file, used instead of any download under either source (see
         resolve_model_files).
-    trust_checkpoint: False (default) reads the checkpoint with torch.load(weights_only=True), allowing
-        TORCH_LOAD_SAFE_GLOBALS on top of torch's own list; a file that needs anything else raises
-        CheckpointGlobalsNotAllowed, naming what it needs. True reads it with torch.load(weights_only=False),
-        with a UserWarning: that runs any code the file contains, so only for a file you trust.
+    allowlist: what torch.load(weights_only=True) may rebuild on top of torch's own list, while the checkpoint
+        loads and only then. None (default since 1.0.0; 0.1.x behaved as 'defaults'): nothing more; a failure
+        then says so (ALLOWLIST_COMPATIBILITY). 'defaults': cfm_model_zoo.TORCH_LOAD_SAFE_GLOBALS,
+        what OpenMMLab's released checkpoints need (the NumPy objects, mmengine's HistoryBuffer and MessageHub
+        saved with the training state, bytes, typing.OrderedDict). A list: its entries (classes, functions, or
+        (object, 'module.name') pairs as torch.serialization.add_safe_globals takes them), with 'defaults'
+        among them for the library's list too. A file that needs anything not allowed raises
+        CheckpointGlobalsNotAllowed, naming what it needs and the allowlist that would load it.
+    trust_checkpoint: False (default) reads the checkpoint with torch.load(weights_only=True) under
+        ``allowlist``. True reads it with torch.load(weights_only=False), with a UserWarning: that runs any
+        code the file contains, so only for a file you trust. Not together with an allowlist.
+    upstream_corrections: True (default) corrects a raw mim config name whose upstream config or weights link
+        is wrong (UPSTREAM_CORRECTIONS), with a UserWarning; False builds mim's files as they are.
     Everything after ``cut_point`` is keyword-only.
     '''
     print(f'Building model of type {model_type} and splitting at cut_point {cut_point}')
@@ -765,6 +898,8 @@ def build_split_model(model_type: str, cut_point: int = 0, *, use_mim: bool = Fa
         raise ValueError("Don't mix source= with the legacy use_mim=")
     files = resolve_model_files(model_type, source=source or ('mim' if use_mim else 'local'),
                                 download_path=download_path, package=package,
-                                check_certificate=check_certificate, checkpoint=checkpoint)
+                                check_certificate=check_certificate, checkpoint=checkpoint,
+                                upstream_corrections=upstream_corrections)
     return _build_once(Config.fromfile(files.config), files.checkpoint, cut_point, device, files.package,
-                       resolve_download_path(download_path), trust_checkpoint=trust_checkpoint)
+                       resolve_download_path(download_path), trust_checkpoint=trust_checkpoint,
+                       allowlist=allowlist)

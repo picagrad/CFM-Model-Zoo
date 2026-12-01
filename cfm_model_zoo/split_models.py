@@ -13,7 +13,7 @@ from mmengine.config import Config
 from mmengine.model import BaseModel
 from mmengine.registry import MODELS as _ROOT_MODELS
 
-from .naming import PACKAGE_PREFIX, split_class_name
+from .naming import PACKAGE_PREFIX, PREFIX_PATTERN, SPLIT_PACKAGES, split_class_name
 from .split_utils import NetworkSplitter
 
 # =============================================================================
@@ -213,19 +213,28 @@ SUPPORTED_MODELS = tuple(
       + ([RepPointsV2MaskDetector] if LEGACY_AVAILABLE else [])
       + [ATSS, FCOS, FasterRCNN, DDQDETR, DINO, DeformableDETR]) if MMDET_AVAILABLE else [])
     + ([EncoderDecoder] if MMSEG_AVAILABLE else []))
+# Model classes of the other libraries that are tested split (tests/test_model_wiring.py), by defining module and name
+# so that importing this module imports none of those libraries; they are generated on first use, without the
+# 'untested' warning. mmpose pose estimators predict without test-time flip when split (run ledger D17).
+SUPPORTED_BY_NAME = frozenset({
+    'mmpretrain.models.classifiers.image.ImageClassifier',
+    'mmpose.models.pose_estimators.topdown.TopdownPoseEstimator',
+    'mmaction.models.recognizers.recognizer2d.Recognizer2D',      # split_utils._recognizer_extract_feat
+    'mmaction.models.recognizers.recognizer3d.Recognizer3D',
+})
 
 _HAND_WRITTEN = {RepPointsV2MaskDetector: MMDetSplitRepPointsV2MaskDetector} if LEGACY_AVAILABLE else {}
 _SPLIT_CLASSES = {}                         # exact model class -> its Split class
 _SPLIT_IMPORT = 'cfm_model_zoo.split_models'
 # A Split class name: <Pkg>Split<Class> (MMDetSplitMaskRCNN), or the name used before it, Split<Class>. The old
 # names stay mapped: a module attribute and a root-registry name for every Split class (saved configs, pickles).
-_SPLIT_NAME = re.compile(r'^(?P<prefix>' + '|'.join(PACKAGE_PREFIX.values()) + r')?Split(?P<base>[A-Z]\w*)$')
+_SPLIT_NAME = re.compile(r'^(?P<prefix>' + PREFIX_PATTERN + r')?Split(?P<base>[A-Z]\w*)$')
 
 
 def _package_registries() -> dict:
-    """{package: <package>.registry.MODELS} for every installed mm package we split."""
+    """{package: <package>.registry.MODELS} for every installed mm package we split (naming.SPLIT_PACKAGES)."""
     registries = {}
-    for package in ('mmdet', 'mmseg'):
+    for package in SPLIT_PACKAGES:
         try:
             registries[package] = importlib.import_module(f'{package}.registry').MODELS
         except ImportError:
@@ -288,7 +297,8 @@ def register_split_model(cls: type, package: Optional[str] = None) -> type:
 def get_split_class(cls: type, package: Optional[str] = None) -> type:
     """The Split class for ``cls``; generated on demand, with a warning, if ``cls`` is untested."""
     base = getattr(cls, '_cfm_base', cls)
-    if base not in _SPLIT_CLASSES and base not in SUPPORTED_MODELS:
+    if (base not in _SPLIT_CLASSES and base not in SUPPORTED_MODELS
+            and f'{base.__module__}.{base.__qualname__}' not in SUPPORTED_BY_NAME):
         warnings.warn(f'{base.__module__}.{base.__qualname__} is not in SUPPORTED_MODELS: generating '
                       f'{split_class_name(base.__name__, package or _package_of(base))} on demand. This model '
                       f'type is untested; check its outputs before relying on them.', UserWarning, stacklevel=2)
@@ -363,5 +373,5 @@ globals().pop('_base', None)   # never bound when SUPPORTED_MODELS is empty (nei
 __all__ = sorted({c.__name__ for c in _SPLIT_CLASSES.values()} | {c.__name__ for c in _HAND_WRITTEN.values()}) + [
     'MMDET_AVAILABLE', 'MMSEG_AVAILABLE', 'LEGACY_AVAILABLE',
     'MMDET_IMPORT_ERROR', 'MMSEG_IMPORT_ERROR', 'LEGACY_IMPORT_ERROR',
-    'SUPPORTED_MODELS', 'register_split_model', 'get_split_class', 'to_split_config',
+    'SUPPORTED_MODELS', 'SUPPORTED_BY_NAME', 'register_split_model', 'get_split_class', 'to_split_config',
 ]

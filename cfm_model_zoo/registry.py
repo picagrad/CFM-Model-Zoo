@@ -299,3 +299,110 @@ else:
     SEGMENTATION_MODELS = {}
 
 backbone_style = {k: v['backbone'] for k, v in {**DETECTION_MODELS, **SEGMENTATION_MODELS}.items()}
+
+
+# Upstream errors corrected when a model is built by its raw mim config name: (package, mim config name) -> the
+# correction. 'local_config' replaces mim's config with one shipped in this package; 'shared_checkpoint' replaces the
+# checkpoint mim's metafile names, downloaded from its URL into the cache and checked against its size and sha256
+# (as for a registered entry). 'reason' says what upstream gets wrong; building the model warns with it.
+UPSTREAM_CORRECTIONS = {
+    ('mmpretrain', 'convnext-large_3rdparty_in21k'): {
+        'local_config': _config_path('classification/convnext-large_64xb64_in21k.py'),
+        'shared_checkpoint': _shared(
+            'convnext-large_3rdparty_in21k_20220124-41b5a79f.pth',
+            url='https://download.openmmlab.com/mmclassification/v0/convnext/'
+                'convnext-large_3rdparty_in21k_20220124-41b5a79f.pth',
+            size=919256418,
+            sha256='41b5a79fb0bc9c9b7fbab4015b1331752b1025a60f55843932730cacbaa7fc32'),
+        'reason': "mmpretrain's config inherits convnext-base, so its backbone arch is 'base' and its head takes 1024 "
+                  "channels; the shipped config sets arch='large' and head.in_channels=1536, which the released "
+                  "weights need",
+    },
+    ('mmpretrain', 'convnext-xlarge_3rdparty_in21k'): {
+        'local_config': _config_path('classification/convnext-xlarge_64xb64_in21k.py'),
+        'shared_checkpoint': _shared(
+            'convnext-xlarge_3rdparty_in21k_20220124-f909bad7.pth',
+            url='https://download.openmmlab.com/mmclassification/v0/convnext/'
+                'convnext-xlarge_3rdparty_in21k_20220124-f909bad7.pth',
+            size=1571657368,
+            sha256='f909bad7292cf1f57d707e30b668ffc43dd4519b0fa10cf46744a7539b4e5331'),
+        'reason': "mmpretrain's config inherits convnext-base, so its backbone arch is 'base' and its head takes 1024 "
+                  "channels; the shipped config sets arch='xlarge' and head.in_channels=2048, which the released "
+                  "weights need",
+    },
+    # Metafile weights URLs with a typo, so mim cannot download them; the corrected URL serves the same file.
+    ('mmpretrain', 'convnextv2-tiny_spark-pre_300e_in1k'): {
+        'shared_checkpoint': _shared(
+            'convnextv2-tiny_8xb256-coslr-300e_in1k_20230612-ffc78743.pth',
+            url='https://download.openmmlab.com/mmpretrain/v1.0/spark/'
+                'spark_sparse-convnextv2-tiny_16xb256-amp-coslr-800e_in1k/convnextv2-tiny_8xb256-coslr-300e_in1k/'
+                'convnextv2-tiny_8xb256-coslr-300e_in1k_20230612-ffc78743.pth',
+            size=114660761,
+            sha256='ffc78743042a141d7a740433b183938b4a34c6542d343999dc8a7ba37ac302aa'),
+        'reason': "mmpretrain's metafile URL for these weights has a doubled slash ('spark//'), which the server "
+                  "does not serve; the same file is downloaded from the corrected URL",
+    },
+    ('mmpose', 'td-hm_vipnas-mbv3_8xb64-210e_coco-256x192'): {
+        'shared_checkpoint': _shared(
+            'td-hm_vipnas-mbv3_8xb64-210e_coco-256x192-e0987441_20221010.pth',
+            url='https://download.openmmlab.com/mmpose/v1/body_2d_keypoint/topdown_heatmap/coco/'
+                'td-hm_vipnas-mbv3_8xb64-210e_coco-256x192-e0987441_20221010.pth',
+            size=30656985,
+            sha256='e09874418b896addcd354add412d2adab6a1466c34692a7feddfa928c9623e4e'),
+        'reason': "mmpose's metafile URL for these weights starts with a stray '(', so mim cannot download it; "
+                  "the same file is downloaded from the corrected URL",
+    },
+    ('mmpose', 'rtmo-m_16xb16-700e_crowdpose-640x640'): {
+        'shared_checkpoint': _shared(
+            'rtmo-m_16xb16-700e_crowdpose-640x640-0eaf670d_20231211.pth',
+            url='https://download.openmmlab.com/mmpose/v1/projects/rtmo/'
+                'rtmo-m_16xb16-700e_crowdpose-640x640-0eaf670d_20231211.pth',
+            size=89831427,
+            sha256='0eaf670dbd2dc5d5620648450b88148d74d4111e4f9c4364a8265c0d34adc1cb'),
+        'reason': "mmpose's metafile URL for these weights names the file 'rrtmo-m...' (a doubled 'r'), which the "
+                  "server does not serve; the same file is downloaded from the corrected URL",
+    },
+    ('mmaction', 'tpn-tsm_imagenet-pretrained-r50_8xb8-1x1x8-150e_sthv1-rgb'): {
+        'shared_checkpoint': _shared(
+            'tpn-tsm_imagenet-pretrained-r50_8xb8-1x1x8-150e_sthv1-rgb_20230221-940a3615.pth',
+            url='https://download.openmmlab.com/mmaction/v1.0/recognition/tpn/'
+                'tpn-tsm_imagenet-pretrained-r50_8xb8-1x1x8-150e_sthv1-rgb/'
+                'tpn-tsm_imagenet-pretrained-r50_8xb8-1x1x8-150e_sthv1-rgb_20230221-940a3615.pth',
+            size=331680263,
+            sha256='940a3615441887bc203f2654a3112f9c48c6cf109acdf2c04b2869350e83a4c6'),
+        'reason': "mmaction2's metafile URL for these weights starts with a stray '(', so mim cannot download it; "
+                  "the same file is downloaded from the corrected URL",
+    },
+    ('mmseg', 'pspnet_r101-d8_4xb2-80k_cityscapes-769x769'): {
+        'shared_checkpoint': _shared(
+            'pspnet_r101-d8_769x769_80k_cityscapes_20200606_225055-dba412fa.pth',
+            url='https://download.openmmlab.com/mmsegmentation/v0.5/pspnet/pspnet_r101-d8_769x769_80k_cityscapes/'
+                'pspnet_r101-d8_769x769_80k_cityscapes_20200606_225055-dba412fa.pth',
+            size=272433097,
+            sha256='dba412fa6b0d059bde64e5e77dbf5e399962a8772fe8337a6bbbf84569099f8a'),
+        'reason': "mmseg's metafile URL for these weights misspells the host ('download.oz1z1penmmlab.com'); the "
+                  "same file is downloaded from the corrected URL",
+    },
+    ('mmseg', 'pspnet_r50-d8-rsb_4xb2-adamw-80k_cityscapes-512x1024'): {
+        'shared_checkpoint': _shared(
+            'pspnet_r50-d8_rsb-pretrain_512x1024_adamw_80k_cityscapes_20220315_123238-588c30be.pth',
+            url='https://download.openmmlab.com/mmsegmentation/v0.5/pspnet/'
+                'pspnet_r50-d8_rsb-pretrain_512x1024_adamw_80k_cityscapes/'
+                'pspnet_r50-d8_rsb-pretrain_512x1024_adamw_80k_cityscapes_20220315_123238-588c30be.pth',
+            size=196197509,
+            sha256='588c30beb63ae935fff3e79099e36cf355aa8628b6fc3226ba7bd527055e507f'),
+        'reason': "mmseg's metafile URL for these weights names another config's folder "
+                  "('pspnet_r50-d8_512x1024_80k_cityscapes/'); the same file is downloaded from its own folder",
+    },
+    ('mmaction', 'vit-small-p16_videomaev2-vit-g-dist-k710-pre_16x4x1_kinetics-400'): {
+        'shared_checkpoint': _shared(
+            'vit-small-p16_videomaev2-vit-g-dist-k710-pre_16x4x1_kinetics-400_20230510-25c748fd.pth',
+            url='https://download.openmmlab.com/mmaction/v1.0/recognition/videomaev2/'
+                'vit-small-p16_videomaev2-vit-g-dist-k710-pre_16x4x1_kinetics-400/'
+                'vit-small-p16_videomaev2-vit-g-dist-k710-pre_16x4x1_kinetics-400_20230510-25c748fd.pth',
+            size=44099342,
+            sha256='25c748fdd8691f048c6d16212723272840d186f586302b2f95179663fe5bef82'),
+        'reason': "mmaction2's metafile points this config at the vit-base weights; the vit-small weights are the "
+                  "ones its README links",
+    },
+}
