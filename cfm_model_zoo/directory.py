@@ -66,6 +66,8 @@ import uuid
 import warnings
 
 logger = logging.getLogger(__name__)
+from cfm_model_zoo import _follow_root_level  # noqa: E402
+logger.addFilter(_follow_root_level)       # a logging setup's level applies (cfm_model_zoo/__init__.py)
 SOURCES = ('mim', 'local')
 CACHE_ENV_VAR = 'CFM_MODEL_ZOO_CACHE_DIR'
 _LEGACY_MODELS = ('MMDetSplitRepPointsV2MaskDetectorSwinT', 'RepPointsV2')   # registered names that need legacy/
@@ -591,19 +593,20 @@ def _resolve_corrected(package: str, mim_name: str, correction: dict, source: st
 
 
 class ModelFiles(NamedTuple):
-    package: str      # 'mmdet' or 'mmseg'
+    package: str      # 'mmdet', 'mmseg', 'mmpretrain', 'mmpose' or 'mmaction'
     config: str       # config file path
     checkpoint: str   # checkpoint file path
 
 
-def resolve_model_files(model_type: str, *, source: str = 'local', download_path: Optional[str] = None,
+def resolve_model_files(model_type: str, *, source: str = 'mim', download_path: Optional[str] = None,
                         package: Optional[str] = None, check_certificate: bool = True,
                         checkpoint: Optional[str] = None, upstream_corrections: bool = True) -> ModelFiles:
     '''The one resolver: the package, config file and checkpoint file of ``model_type``.
 
     model_type: a registered name (``detectors`` / ``segmentors``; an old short name works too) or any
         mim config name (then ``package`` is required).
-    source: 'mim' (download into the cache if needed) or 'local' (files already on disk only).
+    source: 'mim' (default since 1.1.0: download into the cache if needed) or 'local' (files already on disk
+        only; never downloads).
     checkpoint: an explicit checkpoint file, used instead of any download. A model with no packaged
         config gets its config from mim's (local) config dump, so this needs mim's index but no network.
     upstream_corrections: True (default) builds a raw mim config name listed in UPSTREAM_CORRECTIONS from the
@@ -626,8 +629,8 @@ def resolve_model_files(model_type: str, *, source: str = 'local', download_path
             ('mmseg', _SEGMENTATION_NAMES, MMSEG_AVAILABLE, MMSEG_IMPORT_ERROR, 'segmentation')):
         if (model_type in names or package == registered) and not available:
             cause = f' (importing it failed: {type(error).__name__}: {error})' if error is not None else ''
-            raise ImportError(f"{model_type} needs {registered}{cause}. If it is not installed: "
-                              f"pip install 'cfm-model-zoo[{extra}]'") from error
+            raise ImportError(f"{model_type} needs {registered}{cause}. If it is not installed, install this "
+                              f"package with its '{extra}' extra (the README's Install section)") from error
     if source == 'mim':
         _require_writable_cache(download_path)
     for registered, models in (('mmdet', DETECTION_MODELS), ('mmseg', SEGMENTATION_MODELS)):
@@ -646,7 +649,8 @@ def resolve_model_files(model_type: str, *, source: str = 'local', download_path
         raise ValueError(f"{model_type} is not a registered name"
                          + (f' (did you mean: {", ".join(close)}?)' if close else '')
                          + ". For a raw mim config name, pass package='mmdet' or 'mmseg' (or "
-                         + ", ".join(repr(p) for p in SPLIT_PACKAGES if p not in ('mmdet', 'mmseg')) + ').')
+                         + ", ".join(repr(p) for p in SPLIT_PACKAGES if p not in ('mmdet', 'mmseg', 'mmdet3d'))
+                         + ').')   # mmdet3d: three backbones split, no model yet
     correction = UPSTREAM_CORRECTIONS.get((package, model_type)) if upstream_corrections else None
     if correction is not None:
         return _resolve_corrected(package, model_type, correction, source, download_path, check_certificate,
@@ -866,16 +870,19 @@ def _prepare_checkpoint(model_cls, checkpoint_path: str, cache_dir: Optional[str
     return prepare(checkpoint_path)
 
 
-def build_split_model(model_type: str, cut_point: int = 0, *, use_mim: bool = False, source: Optional[str] = None,
+def build_split_model(model_type: str, cut_point: int = 1, *, use_mim: Optional[bool] = None,
+                      source: Optional[str] = None,
                       download_path: Optional[str] = None, device: str = 'cpu', check_certificate: bool = True,
                       package: Optional[str] = None, checkpoint: Optional[str] = None,
                       trust_checkpoint: bool = False, allowlist=None,
                       upstream_corrections: bool = True) -> torch.nn.Module:
     '''Build ``model_type`` split at ``cut_point``, in eval mode on ``device``.
 
-    cut_point: 0 splits after preprocessing; k > 0 after the k-th backbone stage.
-    source: 'mim' or 'local' (see resolve_model_files); the legacy ``use_mim=True`` means 'mim'.
-        Default 'local'.
+    cut_point: k > 0 splits after the k-th backbone stage (default 1, since 1.1.0). 0 does not split the network:
+        the frontend only preprocesses, and its 'inputs' is the preprocessed image tensor, not a features container.
+    source: 'mim' or 'local' (see resolve_model_files); the legacy ``use_mim=True`` means 'mim', and
+        ``use_mim=False`` 'local', as before 1.1.0.
+        Default 'mim' (since 1.1.0; 'local' before).
     checkpoint: an explicit checkpoint file, used instead of any download under either source (see
         resolve_model_files).
     allowlist: what torch.load(weights_only=True) may rebuild on top of torch's own list, while the checkpoint
@@ -893,10 +900,12 @@ def build_split_model(model_type: str, cut_point: int = 0, *, use_mim: bool = Fa
         is wrong (UPSTREAM_CORRECTIONS), with a UserWarning; False builds mim's files as they are.
     Everything after ``cut_point`` is keyword-only.
     '''
-    print(f'Building model of type {model_type} and splitting at cut_point {cut_point}')
+    logger.info('Building model of type %s and splitting at cut_point %s', model_type, cut_point)
     if source is not None and use_mim:
         raise ValueError("Don't mix source= with the legacy use_mim=")
-    files = resolve_model_files(model_type, source=source or ('mim' if use_mim else 'local'),
+    if source is None:
+        source = 'local' if use_mim is False else 'mim'
+    files = resolve_model_files(model_type, source=source,
                                 download_path=download_path, package=package,
                                 check_certificate=check_certificate, checkpoint=checkpoint,
                                 upstream_corrections=upstream_corrections)

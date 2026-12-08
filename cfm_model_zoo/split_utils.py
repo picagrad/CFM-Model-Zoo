@@ -7,6 +7,7 @@ from copy import deepcopy
 
 from torch import nn
 from torch.nn.modules.batchnorm import _NormBase
+from torch.nn.modules.dropout import _DropoutNd
 from torch.nn.modules.instancenorm import _InstanceNorm
 from typing import Union, List, Optional, Tuple
 from dataclasses import dataclass, field
@@ -406,6 +407,8 @@ def _make_split_train(new_cls):
         super(new_cls, self).train(mode)     # incl. mmdet's own ResNet.train()/norm_eval
         if getattr(self, 'freeze_norms', False):
             freeze_norm_layers(self)
+        if getattr(self, 'freeze_stochastic', False):
+            freeze_stochastic_layers(self)
         return self
     return train
 
@@ -431,7 +434,7 @@ def NetworkSplitter(task: str = 'detection', freeze_norms_default: bool = False,
                    else cls)
         original_init = cls.__bases__[0].__init__ if cls.__name__ == new_cls.__name__ else cls.__init__
 
-        def __init__(self, cut_point: int = 0, **kwargs):
+        def __init__(self, cut_point: int = 1, **kwargs):
             kwargs.pop('type', None)
             original_init(self, **kwargs)
             backbone = getattr(self, 'backbone', None)
@@ -607,6 +610,7 @@ def NetworkSplitter(task: str = 'detection', freeze_norms_default: bool = False,
         # decorated class itself only when its name already contains 'Split'), so
         # super(new_cls, self) resolves to the mm base class and its own train() runs first.
         new_cls.freeze_norms = freeze_norms_default
+        new_cls.freeze_stochastic = False
         new_cls.train = _make_split_train(new_cls)
         return new_cls
 
@@ -649,6 +653,53 @@ def freeze_norm_layers(task_model):
             mod.eval()
 
 
+# Module types whose randomness freeze_stochastic turns off by putting the module itself in eval mode: torch's dropout
+# layers and MultiheadAttention by type, the rest by class name along the MRO, so no toolbox has to be imported here.
+# freeze_stochastic_layers' docstring lists what is caught and what is not (README.md links to it); keep it in step.
+STOCHASTIC_LAYER_NAMES = ('DropPath', 'DropBlock', 'DropBlock2d', 'PatchDropout')
+
+
+def _is_stochastic_layer(module: nn.Module) -> bool:
+    return (isinstance(module, (_DropoutNd, nn.MultiheadAttention))
+            or any(c.__name__ in STOCHASTIC_LAYER_NAMES for c in type(module).__mro__))
+
+
+def freeze_stochastic_layers(task_model):
+    """Put the task model's random layers into eval mode, so that a ``.train()`` call reaching a frozen task model
+    leaves what it computes unchanged.
+
+    You rarely call this directly: set ``freeze_stochastic = True`` on the split model and its own ``train()``
+    applies it on every mode change. The data preprocessor's training-only batch augmentations are not touched: a
+    frontend in training mode applies them, as the unsplit model does.
+
+    Caught (``_is_stochastic_layer``):
+
+    - torch's dropout layers (``Dropout``, ``Dropout1d``, ``Dropout2d``, ``Dropout3d``, ``AlphaDropout``,
+      ``FeatureAlphaDropout``) and their subclasses, MMCV's ``Dropout`` among them;
+    - torch's ``MultiheadAttention`` and its subclasses, whose attention dropout it turns off (MMCV's
+      ``MultiheadAttention`` wraps one: the DETR family, the Mask2Former and MaskFormer heads);
+    - any layer whose class, or a parent class, is named ``DropPath`` (stochastic depth: MMCV's, used across the five
+      toolboxes, and timm's), ``DropBlock`` (MMDetection's), ``DropBlock2d`` or ``PatchDropout`` (timm's).
+
+    Not caught, because the randomness is written into a larger module's own code rather than kept in a layer of its
+    own:
+
+    - dropout called as a function inside a module, switched by that module's training mode: the attention dropout of
+      MMPretrain's ``MultiheadAttention`` (ViT and the other vision transformers, ``attn_drop_rate``) and of Twins,
+      DenseNet's ``drop_rate`` (MMPretrain), and the vision-language fusion layers of GLIP and GroundingDINO;
+    - other training-only randomness: the random graph edges of MMPretrain's Vision GNN (``Vig``), and the denoising
+      queries of DINO and DDQ-DETR;
+    - randomness in eval mode too: the random starting bases of MMSegmentation's ``LightHamHead`` (SegNeXt), and the
+      random proposal samplers in two-stage detectors' losses.
+
+    Neither this nor ``freeze_norms`` covers MMSegmentation's ``EMAHead`` (EMANet), which updates its stored bases in
+    training mode. Keeping the task model in eval mode avoids all of these.
+    """
+    for mod in task_model.modules():
+        if _is_stochastic_layer(mod):
+            mod.eval()
+
+
 @contextmanager
 def task_model_mode(task_model, *, training: bool):
     """Temporarily put the task model in loss (``training=True``) or inference (``False``) mode.
@@ -668,6 +719,84 @@ def task_model_mode(task_model, *, training: bool):
         yield
     finally:
         task_model.train(was)
+
+
+def _as_image(image) -> torch.Tensor:
+    """A path, an HWC array (as cv2.imread gives) or a CHW tensor -> a CHW uint8 tensor, channels as given."""
+    if isinstance(image, (str, os.PathLike)):
+        import cv2
+        array = cv2.imread(os.fspath(image))
+        if array is None:
+            raise FileNotFoundError(f'dummy_pipeline: cannot read an image from {os.fspath(image)!r}')
+        image = array
+    if isinstance(image, torch.Tensor):
+        if image.dim() != 3:
+            raise ValueError(f'dummy_pipeline: an image tensor must be (C, H, W), got {tuple(image.shape)}')
+        return image
+    import numpy as np
+    array = np.asarray(image)
+    if array.ndim != 3:
+        raise ValueError(f'dummy_pipeline: an image array must be (H, W, C), got {array.shape}')
+    return torch.from_numpy(np.ascontiguousarray(array)).permute(2, 0, 1)
+
+
+def dummy_pipeline(model: nn.Module, images) -> dict:
+    """The smallest batch any split model runs on: ``{'inputs': [...], 'data_samples': [...]}`` for
+    ``model.feature_frontend``, from images alone. For a first run, not for accuracy.
+
+    ``images``: a list of image paths (read with OpenCV, so in BGR, the order the toolboxes' configs expect), HWC
+    arrays or CHW tensors, or one of them alone. Nothing is resized, cropped or normalised here (the model's preprocessor normalises), so a
+    model that needs a particular input size or more than one frame needs its own pipeline: the one in its config
+    (``model.cfg``), as for any OpenMMLab model. No ground truth is made, so the batch serves ``mode='inference'`` and
+    ``mode='raw'``, not ``mode='loss'``.
+
+    Each image gets its toolbox's data sample, holding the metadata that toolbox's prediction step reads:
+    - MMDetection: ``img_shape`` = ``ori_shape`` = the image size, ``scale_factor`` = (1, 1);
+    - MMSegmentation and MMPretrain: ``img_shape`` = ``ori_shape`` = the image size;
+    - MMPose (top-down): the whole image is the person's box (``input_center``, ``input_scale``, ``input_size``, and
+      the box with score 1);
+    - MMAction2: the image is a one-frame clip, (1, C, H, W) for a 2D recognizer and (1, C, 1, H, W) for a 3D one.
+    """
+    if isinstance(images, (str, os.PathLike)) or getattr(images, 'ndim', None) == 3:
+        images = [images]                     # one image, not a list of them
+    images = [_as_image(image) for image in images]
+    package = getattr(model, '_cfm_package', None)
+    samples = []
+    if package == 'mmdet':
+        from mmdet.structures import DetDataSample
+        for im in images:
+            h, w = im.shape[1:]
+            samples.append(DetDataSample(metainfo=dict(img_shape=(h, w), ori_shape=(h, w), scale_factor=(1.0, 1.0))))
+    elif package == 'mmseg':
+        from mmseg.structures import SegDataSample
+        samples = [SegDataSample(metainfo=dict(img_shape=tuple(im.shape[1:]), ori_shape=tuple(im.shape[1:])))
+                   for im in images]
+    elif package == 'mmpretrain':
+        from mmpretrain.structures import DataSample
+        samples = [DataSample(metainfo=dict(img_shape=tuple(im.shape[1:]), ori_shape=tuple(im.shape[1:])))
+                   for im in images]
+    elif package == 'mmpose':
+        import numpy as np
+        from mmengine.structures import InstanceData
+        from mmpose.structures import PoseDataSample
+        for im in images:
+            h, w = im.shape[1:]
+            sample = PoseDataSample(metainfo=dict(
+                img_shape=(h, w), ori_shape=(h, w), input_size=np.array([w, h], dtype=np.float32),
+                input_center=np.array([w / 2, h / 2], dtype=np.float32),
+                input_scale=np.array([w, h], dtype=np.float32)))
+            sample.gt_instances = InstanceData(bboxes=np.array([[0, 0, w, h]], dtype=np.float32),
+                                               bbox_scores=np.ones(1, dtype=np.float32))
+            samples.append(sample)
+    elif package == 'mmaction':
+        from mmaction.structures import ActionDataSample
+        three_d = any(c.__name__ == 'Recognizer3D' for c in type(model).__mro__)
+        images = [im[None, :, None] if three_d else im[None] for im in images]
+        samples = [ActionDataSample() for _ in images]
+    else:
+        raise TypeError(f'dummy_pipeline: {type(model).__name__} is not a split model of a supported toolbox '
+                        f'(its package is {package!r})')
+    return {'inputs': images, 'data_samples': samples}
 
 
 def to_device(data_sample:Union[dict,torch.Tensor], device):

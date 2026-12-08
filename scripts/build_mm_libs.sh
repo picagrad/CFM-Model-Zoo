@@ -1,11 +1,11 @@
 #!/bin/bash
-# Docker script to build MMCV, MMDetection, and MMSegmentation with CUDA support
-# This runs inside the Docker container during build
+# Builds MMCV 2.1.0 with its CUDA operations, installs MMDetection and MMSegmentation, and tests the CUDA operations.
+# Run it in the environment you install CFM-Model-Zoo into (README.md, Install).
 
 set -e  # Exit on error
 
 echo "========================================="
-echo "Building MM Libraries for Docker"
+echo "Building MMCV, MMDetection and MMSegmentation"
 echo "========================================="
 
 # Verify environment
@@ -14,7 +14,7 @@ echo "CUDA: $(nvcc --version | grep release || echo 'nvcc not found')"
 python -c "import torch; print(f'PyTorch: {torch.__version__}'); print(f'CUDA available: {torch.cuda.is_available()}')"
 
 # Set environment variables for CUDA build
-# CUDA_HOME should be /usr/local/cuda from nvidia/cuda base image
+# CUDA_HOME: the CUDA toolkit whose nvcc compiles MMCV (/usr/local/cuda unless set)
 if [ -z "$CUDA_HOME" ]; then
     export CUDA_HOME=/usr/local/cuda
 fi
@@ -44,8 +44,9 @@ pip install --no-cache-dir ninja cython
 echo ""
 echo "[1/3] Building MMCV 2.1.0 with CUDA ops..."
 
-cd /tmp
-# Clone should work fine now without library conflicts
+# A fresh directory per run, so a run that failed earlier leaves nothing in the way
+BUILD_DIR=$(mktemp -d)
+cd "$BUILD_DIR"
 git clone https://github.com/open-mmlab/mmcv.git
 cd mmcv
 
@@ -106,7 +107,7 @@ print(f'✓ Compatible with MMCV {mmcv.__version__}')
 # 3. Test CUDA operations
 # ===================================================
 echo ""
-echo "Testing CUDA operations..."
+echo "[3/3] Testing CUDA operations..."
 
 python -c "
 import torch
@@ -135,8 +136,7 @@ else:
 echo ""
 echo "Cleaning up build artifacts..."
 cd /
-rm -rf /tmp/mmcv
-pip cache purge
+rm -rf "$BUILD_DIR"
 
 echo ""
 echo "========================================="

@@ -5,5 +5,5 @@ type: software
 authors:
   - family-names: "Harell"
     given-names: "Alon"
-version: 1.0.0
+version: 1.1.0
 repository-code: "https://github.com/picagrad/CFM-Model-Zoo"

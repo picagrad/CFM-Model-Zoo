@@ -1,5 +1,40 @@
+import logging
 import sys
 import warnings
+
+# The library's progress messages ("Building model of type ...") go to the 'cfm_model_zoo' logger, which prints them
+# on stderr at INFO. Silence them with logging.getLogger('cfm_model_zoo').setLevel(logging.WARNING). Its records still
+# reach the root logger, and this handler prints only while the root logger has no handlers: once the caller sets up
+# logging (logging.basicConfig, a file handler, ...), that setup decides what is shown, and nothing prints twice.
+# The default level is INFO - 1, a value no caller sets, so _follow_root_level can tell it from a level the caller
+# chose: while it is in place and the root logger has handlers, a record is shown only at the root's level or above
+# (basicConfig(level=WARNING) hides the INFO messages). A level the caller sets on the library's loggers decides alone.
+_DEFAULT_LEVEL = logging.INFO - 1
+
+
+def _follow_root_level(record: logging.LogRecord) -> bool:
+    """Logger filter for the library's loggers that emit records (attach it to each: a logger's filters do not
+    see its children's records)."""
+    root = logging.getLogger()
+    if not root.handlers:
+        return True
+    name = record.name
+    while name.startswith(__name__):
+        if logging.getLogger(name).level not in (logging.NOTSET, _DEFAULT_LEVEL):
+            return True
+        name = name.rpartition('.')[0]
+    return record.levelno >= root.getEffectiveLevel()
+
+
+_logger = logging.getLogger(__name__)
+if not _logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter('%(message)s'))
+    _handler.addFilter(lambda record: not logging.getLogger().handlers)
+    _logger.addHandler(_handler)
+    _logger.setLevel(_DEFAULT_LEVEL)
+    del _handler
+del _logger
 
 # =============================================================================
 # PATCH: apply_chunking_to_forward moved from modeling_utils → pytorch_utils

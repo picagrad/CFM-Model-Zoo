@@ -221,6 +221,18 @@ SUPPORTED_BY_NAME = frozenset({
     'mmpose.models.pose_estimators.topdown.TopdownPoseEstimator',
     'mmaction.models.recognizers.recognizer2d.Recognizer2D',      # split_utils._recognizer_extract_feat
     'mmaction.models.recognizers.recognizer3d.Recognizer3D',
+    # Verified with released weights, split against stock (docs/verified_configs.md); without them, these built with
+    # an 'untested' warning that contradicted the table (found by a documentation review, 2026-12-03).
+    *(f'mmdet.models.detectors.{m}' for m in (
+        'autoassign.AutoAssign', 'centernet.CenterNet', 'condinst.CondInst', 'conditional_detr.ConditionalDETR',
+        'cornernet.CornerNet', 'crowddet.CrowdDet', 'dab_detr.DABDETR', 'ddod.DDOD', 'detr.DETR', 'fovea.FOVEA',
+        'fsaf.FSAF', 'gfl.GFL', 'grid_rcnn.GridRCNN', 'lad.LAD', 'maskformer.MaskFormer',
+        'mask_scoring_rcnn.MaskScoringRCNN', 'nasfcos.NASFCOS', 'paa.PAA', 'panoptic_fpn.PanopticFPN',
+        'point_rend.PointRend', 'queryinst.QueryInst', 'rpn.RPN', 'rtmdet.RTMDet', 'reppoints_detector.RepPointsDetector',
+        'solo.SOLO', 'solov2.SOLOv2', 'single_stage.SingleStageDetector', 'sparse_rcnn.SparseRCNN', 'tood.TOOD',
+        'trident_faster_rcnn.TridentFasterRCNN', 'vfnet.VFNet', 'yolact.YOLACT', 'yolof.YOLOF', 'yolo.YOLOV3',
+        'yolox.YOLOX')),
+    'mmseg.models.segmentors.cascade_encoder_decoder.CascadeEncoderDecoder',
 })
 
 _HAND_WRITTEN = {RepPointsV2MaskDetector: MMDetSplitRepPointsV2MaskDetector} if LEGACY_AVAILABLE else {}

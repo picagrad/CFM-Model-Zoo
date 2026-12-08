@@ -6,20 +6,30 @@ components keep their own licences; their texts are in third_party_licenses/.
 
 This product includes software and configuration files from OpenMMLab
 (https://github.com/open-mmlab), licensed under the Apache License, Version 2.0, and
-redistributed here with that licence: third_party_licenses/MMDetection-LICENSE.txt and
-third_party_licenses/MMSegmentation-LICENSE.txt.
+redistributed here with that licence: third_party_licenses/MMDetection-LICENSE.txt,
+third_party_licenses/MMSegmentation-LICENSE.txt, third_party_licenses/MMPretrain-LICENSE.txt,
+third_party_licenses/MMPose-LICENSE.txt, third_party_licenses/MMAction2-LICENSE.txt and
+third_party_licenses/MMDetection3D-LICENSE.txt.
 
 Third-party material
 
 OpenMMLab-derived files, and how:
 
-- cfm_model_zoo/configs/: model configuration files derived from MMDetection's
-  configs (Copyright OpenMMLab). Some were renamed, merged with their _base_ files
-  or edited (for example dataset paths).
+- cfm_model_zoo/configs/: model configuration files derived from MMDetection's and
+  MMPretrain's configs (Copyright OpenMMLab). Some were renamed, merged with their _base_
+  files or edited (for example dataset paths, or a corrected backbone size).
+- cfm_model_zoo/registry.py: corrections to some MMPretrain, MMPose and MMAction2 configs
+  and weight links (UPSTREAM_CORRECTIONS).
 - cfm_model_zoo/split_backbones.py: split_forward re-implements, split in two, the
-  forward() of MMDetection's and MMSegmentation's ResNet and SwinTransformer backbones.
+  forward() of MMDetection's and MMSegmentation's ResNet, SwinTransformer, CSPDarknet and
+  CSPNeXt backbones.
+- cfm_model_zoo/split_families/: the same, for backbones of MMDetection, MMSegmentation,
+  MMPretrain, MMPose, MMAction2 and MMDetection3D.
+- cfm_model_zoo/split_utils.py: re-implements MMAction2's Recognizer2D / Recognizer3D
+  extract_feat, with the backbone resumed at the cut.
 - cfm_model_zoo/split_models.py: compatibility patches to MMDetection's BERT
-  language-model wrapper; the Split classes subclass MMDetection / MMSegmentation models.
+  language-model wrapper; the Split classes subclass MMDetection, MMSegmentation,
+  MMPretrain, MMPose and MMAction2 models.
 
 RepPointsV2 code (cfm_model_zoo/legacy/):
 

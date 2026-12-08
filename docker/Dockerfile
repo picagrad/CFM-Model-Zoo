@@ -12,8 +12,10 @@
 #
 # The repository is cloned into /opt/CFM-Model-Zoo (the working directory) and installed editable, so its README,
 # scripts and docs are in the image and `git pull` updates it. No weights are included: configs and checkpoints
-# download on first use into the mim cache. Mount one:
-#   docker run --gpus all -v ~/.cache/mim:/root/.cache/mim ghcr.io/picagrad/cfm-model-zoo:<version>-cu124 python ...
+# download on first use into the cache. Mount one, and run as your own user so the downloads are yours:
+#   mkdir -p ~/.cache/mim
+#   docker run --gpus all --user "$(id -u):$(id -g)" -e HOME=/tmp -e CFM_MODEL_ZOO_CACHE_DIR=/cache \
+#     -v ~/.cache/mim:/cache ghcr.io/picagrad/cfm-model-zoo:<version>-cu124 python ...
 #
 # The image contains NVIDIA software from the CUDA base image, under the NVIDIA Deep Learning Container License
 # (its text is in the image at /NGC-DL-CONTAINER-LICENSE) and the CUDA EULA. This software contains source code
@@ -75,6 +77,10 @@ RUN cd /opt/CFM-Model-Zoo && \
     python scripts/link_mmaction2_index.py && \
     uv pip install einops decord timm -c constraints-pinned.txt && \
     cd /
+# The README runs the image as the caller's user (docker run --user), so that downloaded weights in the mounted cache
+# are the caller's, not root's: the repo is made writable by any user here, in the build stage, where it costs no
+# extra layer (COPY keeps the permissions)
+RUN chmod -R a+rwX /opt/CFM-Model-Zoo
 
 # ---- runtime -----------------------------------------------------------------------------------------------
 FROM nvidia/cuda:${CUDA_VERSION}-base-ubuntu22.04
@@ -90,15 +96,18 @@ COPY --from=build /opt/mmaction2 /opt/mmaction2
 ENV VIRTUAL_ENV=/opt/venv PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1
 
 ARG ZOO_REF=main
-ARG VERSION=1.0.0
+ARG VERSION=1.1.0
 LABEL org.opencontainers.image.title="cfm-model-zoo" \
       org.opencontainers.image.description="CFM-Model-Zoo: split vision models for compression for machines, on PyTorch 2.6.0 (CUDA 12.4), MMCV 2.1.0, MMDetection 3.3.0, MMSegmentation 1.2.2, MMPretrain 1.2.0, MMPose 1.3.2 and MMAction2 1.2.0" \
       org.opencontainers.image.source="https://github.com/picagrad/CFM-Model-Zoo" \
       org.opencontainers.image.revision="${ZOO_REF}" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.licenses="LicenseRef-CFM-Model-Zoo-Academic-Use"
-# git, so the cloned repo can be updated in place
-RUN apt-get update && apt-get install --no-install-recommends -y git && rm -rf /var/lib/apt/lists/*
+# git, so the cloned repo can be updated in place, also by a caller who is not root (docker run --user): git accepts
+# the repo although its files belong to root. COPY made /opt/CFM-Model-Zoo itself (root, 755) without the build
+# stage's chmod, which reached everything inside it: the folder is made writable here (metadata only)
+RUN apt-get update && apt-get install --no-install-recommends -y git && rm -rf /var/lib/apt/lists/* && \
+    git config --system --add safe.directory /opt/CFM-Model-Zoo && chmod a+rwx /opt/CFM-Model-Zoo
 # the shipped image imports everything, with MMCV's compiled ops
 RUN python -c "import cfm_model_zoo, mmcv, mmdet, mmseg, mmpretrain, mmpose, mmaction, decord; \
 from mmcv.ops import get_compiling_cuda_version as v; import mmpretrain.models, mmpose.models, mmaction.models; \

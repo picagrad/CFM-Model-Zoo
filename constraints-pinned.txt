@@ -2,7 +2,7 @@
 # (docs/verified_configs.md) and the quickstarts on CPU, an RTX 3080 Ti and an RTX 2080 Ti; the complete dependency
 # set of the detection and segmentation extras, compiled with `uv pip compile` against that environment, plus (1.0.0)
 # MMPretrain, MMPose, MMAction2 and the dependencies the README installs for them, at that environment's versions.
-# Use with the install in README.md:  uv pip install --no-build-isolation -e ".[detection,segmentation]" -c constraints-pinned.txt
+# Use with the install in README.md:  uv pip install --no-build-isolation -e ".[detection,segmentation,classification]" -c constraints-pinned.txt
 # For the newest versions that are likely to work, use constraints.txt instead.
 # MMCV 2.1.0 is built from source by scripts/build_mm_libs.sh; its line here only holds that version.
 # One package differs from the verification environment: openxlab 0.0.11 instead of 0.1.3. It is a download helper of

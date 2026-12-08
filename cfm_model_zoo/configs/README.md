@@ -1,7 +1,7 @@
 # Models and citations
 
-Every model registered in CFM-Model-Zoo, the papers to cite for it, the credits for the code adapted in
-`cfm_model_zoo/legacy/`, and the BibTeX entries. Installing, using and naming the models: the
+Every model registered in CFM-Model-Zoo, the papers to cite for it, where the weights come from, the credits for the
+code adapted in `cfm_model_zoo/legacy/`, and the BibTeX entries. Installing and using the models: the
 [main README](../../README.md). The `.py` files next to this one are the configs the package ships.
 
 The **registered name** is `<Package>Split<Method><Backbone>`, derived from the model's config. The **legacy name**
@@ -15,12 +15,35 @@ EMANet in MMSegmentation
 ([configs/emanet](https://github.com/open-mmlab/mmsegmentation/blob/v1.2.2/configs/emanet/README.md),
 `li2019expectation`); each page's "Citation" section has the BibTeX.
 
+## Where the weights come from
+
+- **OpenMMLab (mim), `source='mim'`:** downloaded once into the cache directory and checked against the server's file
+  size. The cache is mim's own (`.cache/mim` in your home directory), or `$CFM_MODEL_ZOO_CACHE_DIR`.
+- **DDQ-DETR (ResNet-50, Swin-L), `source='mim'`:** OpenMMLab's weights, downloaded from OpenMMLab's server into the
+  cache directory and checked against their size and sha256. Their configs ship with this package, because
+  MMDetection 3.3.0's mim index points these two models at configs that do not exist. Build them as
+  `MMDetSplitDDQDETRR50` and `MMDetSplitDDQDETRSwinL`.
+- **RepPointsV2, `source='mim'`:** the Mask RepPoints V2 Swin-T 3x weights released by Microsoft's
+  [Swin-Transformer-Object-Detection](https://github.com/SwinTransformer/Swin-Transformer-Object-Detection) (there is
+  no mim entry), downloaded into the cache directory and checked against their size and sha256. Build it as
+  `MMDetSplitRepPointsV2MaskDetectorSwinT`.
+- **Upstream errors, corrected, with a warning:** nine mim config names whose upstream config or weights link is
+  wrong build from corrected files; the weights are OpenMMLab's, checked against their size and sha256. The list:
+  [known issues](../../docs/known_issues.md#some-openmmlab-configs-have-errors-upstream).
+- **`source='local'`:** files already on disk only. This library never downloads under it, for a registered name and a
+  raw mim config name alike; a missing file is an error that says to pass `source='mim'`. One exception, under either
+  source: GLIP and GroundingDINO build their BERT language model (`bert-base-uncased`) through transformers, which
+  downloads it from the Hugging Face Hub on first use and caches it there.
+
+Every download verifies the server's TLS certificate. This library distributes no weights; downloaded weights remain
+under their publishers' terms.
+
 <!-- attribution:begin (generated from the model registry; do not edit by hand) -->
 ## Attribution
 
 This library builds on OpenMMLab. Every model in the registry belongs to its authors, and this library distributes no weights: they are downloaded from their publishers. They are OpenMMLab's, resolved through mim or, for the two DDQ-DETR models, downloaded from OpenMMLab's server; the RepPointsV2 weights are the Mask RepPoints V2 Swin-T 3x release of Microsoft's Swin-Transformer-Object-Detection; GLIP and GroundingDINO's language model, bert-base-uncased, comes from the Hugging Face Hub. If you use a model through this library, please cite the papers listed for it below, and the OpenMMLab toolboxes.
 
-**OpenMMLab:** MMCV (`mmcv`), MMEngine (`mmengine2022`), MMDetection (`mmdetection`), MMSegmentation (`mmseg2020`) and MIM (`mim`).
+**OpenMMLab:** MMCV (`mmcv`), MMEngine (`mmengine2022`), MMDetection (`mmdetection`), MMSegmentation (`mmseg2020`), MMPretrain (`2023mmpretrain`), MMPose (`mmpose2020`), MMAction2 (`2020mmaction2`) and MIM (`mim`).
 
 **Models in the registry:**
 
@@ -119,6 +142,27 @@ This library builds on OpenMMLab. Every model in the registry belongs to its aut
   author = {{MIM Contributors}},
   howpublished = {\url{https://github.com/open-mmlab/mim}},
   year = {2021}
+}
+
+@misc{2023mmpretrain,
+  title = {{OpenMMLab}'s Pre-training Toolbox and Benchmark},
+  author = {{MMPreTrain Contributors}},
+  howpublished = {\url{https://github.com/open-mmlab/mmpretrain}},
+  year = {2023}
+}
+
+@misc{mmpose2020,
+  title = {{OpenMMLab} Pose Estimation Toolbox and Benchmark},
+  author = {{MMPose Contributors}},
+  howpublished = {\url{https://github.com/open-mmlab/mmpose}},
+  year = {2020}
+}
+
+@misc{2020mmaction2,
+  title = {{OpenMMLab}'s Next Generation Video Understanding Toolbox and Benchmark},
+  author = {{MMAction2 Contributors}},
+  howpublished = {\url{https://github.com/open-mmlab/mmaction2}},
+  year = {2020}
 }
 
 @inproceedings{he2017mask,

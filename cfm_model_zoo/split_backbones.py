@@ -15,8 +15,8 @@ A checkpoint loads into the generated class as into the stock one: its ``_load_f
 class's with ``__class__`` set to the stock class while it runs (``_stock_load_from_state_dict``).
 
 ``split_forward`` is OUR re-implementation of a backbone's ``forward()``, cut in two. Only classes it
-has been verified against may be split (VERIFIED_BACKBONES), plus subclasses that inherit a verified
-``forward()`` unchanged; anything else raises ``TypeError`` at construction rather than silently
+has been verified against may be split (VERIFIED_BACKBONES; a user's own class through
+``register_split_backbone``), plus subclasses that inherit a verified ``forward()`` unchanged; anything else raises ``TypeError`` at construction rather than silently
 computing something other than the model's own forward. A subclass of one of the generated Split
 classes must override ``split_forward`` or guarantee it stays correct: that is on the subclasser.
 
@@ -315,8 +315,8 @@ def get_split_backbone_class(base: type) -> type:
         raise TypeError(
             f'Backbone {_qualname(base)} cannot be split: split_forward has not been verified against its '
             f'forward(){via}. Verify that the split composition is bit-identical to forward() at every cut '
-            f'point, then add the class to VERIFIED_BACKBONES in cfm_model_zoo/split_backbones.py (or a ROWS '
-            f'entry in cfm_model_zoo/split_families/). '
+            f'point, then register it: register_split_backbone({base.__name__}, <its split mixin>) (or, in this '
+            f'library, a VERIFIED_BACKBONES or split_families ROWS entry). '
             f'Verified: {", ".join(sorted([_qualname(c) for c in VERIFIED_BACKBONES] + list(VERIFIED_BY_NAME)))}.')
     name = split_backbone_class_name(base)
     cls = type(name, (mixin, base), {'__module__': __name__, '__qualname__': name,
@@ -332,6 +332,38 @@ def split_backbone_in_place(backbone: torch.nn.Module) -> int:
     its number of stages, ``num_split_stages``: the valid cut points are 0..that number."""
     backbone.__class__ = get_split_backbone_class(type(backbone))
     return backbone.num_split_stages
+
+
+def register_split_backbone(backbone_cls: type, mixin: type) -> type:
+    """Make ``backbone_cls`` splittable with ``mixin``, and return its split class.
+
+    ``mixin`` is the split implementation of ``backbone_cls.forward()``: usually a subclass of
+    ``StageLoopSplitMixin`` that gives the driver's hooks (``_split_units``, and ``_split_stem``, ``_split_step``,
+    ``_split_post``, ``_split_is_out`` or ``_split_return`` where its forward differs from the defaults), or one of
+    the library's own mixins when ``backbone_cls`` runs the same forward as a backbone it already splits. Registering
+    is the caller's statement that the split is exact: frontend then backend equal to ``backbone_cls.forward()`` at
+    every cut point. The library does not check it.
+
+    Registering a class again with the same mixin returns the same split class; with a different mixin, or for a
+    class the library already splits with another mixin (also through a parent whose ``forward()`` it inherits, as
+    ResNeXt runs ResNet's), it raises ValueError. Subclasses of ``backbone_cls`` that
+    inherit its ``forward()`` unchanged are accepted too, as for the library's own backbones.
+    """
+    if not (isinstance(mixin, type) and issubclass(mixin, SPLIT_MIXINS)):
+        raise TypeError(f'register_split_backbone: mixin must be a subclass of one of '
+                        f'{", ".join(m.__name__ for m in SPLIT_MIXINS)} (usually StageLoopSplitMixin), got {mixin!r}')
+    if not (isinstance(backbone_cls, type) and issubclass(backbone_cls, torch.nn.Module)):
+        raise TypeError(f'register_split_backbone: backbone_cls must be an nn.Module class, got {backbone_cls!r}')
+    if issubclass(backbone_cls, SPLIT_MIXINS):
+        raise TypeError(f'register_split_backbone: {backbone_cls.__name__} is already a split class')
+    owner = _forward_owner(backbone_cls)
+    existing = _verified_mixin(backbone_cls) or _verified_mixin(owner)   # as get_split_backbone_class resolves it
+    if existing is not None and existing is not mixin:
+        via = '' if _verified_mixin(backbone_cls) else f' (through the forward() of {_qualname(owner)})'
+        raise ValueError(f'register_split_backbone: {_qualname(backbone_cls)} is already split with '
+                         f'{existing.__name__}{via}, not {mixin.__name__}')
+    VERIFIED_BACKBONES[backbone_cls] = mixin
+    return get_split_backbone_class(backbone_cls)
 
 
 _GENERATED_NAME = re.compile(rf'^(?P<prefix>{PREFIX_PATTERN})Split(?P<base>\w+)$')

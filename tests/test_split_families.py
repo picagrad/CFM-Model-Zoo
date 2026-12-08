@@ -94,12 +94,12 @@ def _close(a, b) -> bool:
     return a == b
 
 
-@pytest.mark.parametrize('case', CASES, ids=lambda c: c.id)
+# Not for the cases whose batch items are not independent samples (case.per_image False): the temporal-shift video
+# backbones (TSM, TANet, MobileOne-TSM), whose batch items are the frames of one clip.
+@pytest.mark.parametrize('case', [c for c in CASES if c.per_image], ids=lambda c: c.id)
 def test_per_image_items_resume_to_the_per_image_forward(case):
     """SplitStageFeatures iterates per image; each item resumes to that image's own forward (within the batch-effect
     tolerance of _close)."""
-    if not case.per_image:
-        pytest.skip('a batch item is not an independent sample for this case')
     torch.manual_seed(0)
     bb = case.make()
     bb.eval()

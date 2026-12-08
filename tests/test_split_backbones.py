@@ -154,17 +154,24 @@ def test_every_verified_backbone_has_an_equivalence_case():
     assert {type(make()) for make in _VERIFIED_CASES} == set(sb.VERIFIED_BACKBONES)   # the class-keyed rows
 
 
-# + ResNeXt: not verified itself, accepted because it inherits mmdet ResNet.forward; checked here too.
-# + the same-forward classes of the other libraries.
-@pytest.mark.parametrize('make', _VERIFIED_CASES + [_mmdet_resnext] + _SAME_FORWARD_CASES,
-                         ids=lambda m: m.__name__)
+def _cuts_per_case():
+    """(make, cut) for every cut point each class has, so no case is generated past a class's last cut.
+    + ResNeXt: not verified itself, accepted because it inherits mmdet ResNet.forward; checked here too.
+    + the same-forward classes of the other libraries."""
+    for make in _VERIFIED_CASES + [_mmdet_resnext] + _SAME_FORWARD_CASES:
+        try:
+            n = _num_cuts(make())
+        except pytest.skip.Exception:
+            n = 0                   # its toolbox is not installed: one case, which skips saying so
+        for cut in range(n + 1):
+            yield pytest.param(make, cut, id=f'{make.__name__}-{cut}')
+
+
+@pytest.mark.parametrize('make, cut', list(_cuts_per_case()))
 @pytest.mark.parametrize('hw', [(224, 224), (231, 301)])
-@pytest.mark.parametrize('cut', [0, 1, 2, 3, 4, 5])
 def test_frontend_then_backend_equals_the_unsplit_forward(make, hw, cut):
     torch.manual_seed(0)
     bb = make()
-    if cut > _num_cuts(bb):
-        pytest.skip(f'{type(bb).__name__} has {_num_cuts(bb)} cut points')
     if type(bb).__name__ == 'CSPDarknet':   # its Focus stem needs even sides (odd ones fail in its own forward)
         hw = tuple(n + n % 2 for n in hw)    # (231, 301) -> (232, 302): still not a multiple of 32
     bb.eval()       # mmdet/mmseg backbone train() returns None, so .eval() cannot be chained
